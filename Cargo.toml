@@ -1,5 +1,5 @@
 [package]
-name = "lux"
+name = "lox"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -11,9 +11,9 @@ clang = { version = "2.1", features = ["runtime", "clang_10_0"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 num-bigint = "0.4"
 num-integer = "0.1"
-rats-flow = { git = "https://github.com/querygraph/rats", rev = "4241c794a7a47012ce1758cffeaae2c4f7714269" }
-rats-layout = { git = "https://github.com/querygraph/rats", rev = "4241c794a7a47012ce1758cffeaae2c4f7714269" }
-rats-script = { git = "https://github.com/querygraph/rats", rev = "4241c794a7a47012ce1758cffeaae2c4f7714269" }
+rats-flow = { git = "https://github.com/querygraph/rats", rev = "bead62163c22005f31724050fd0a373268ab8383" }
+rats-layout = { git = "https://github.com/querygraph/rats", rev = "bead62163c22005f31724050fd0a373268ab8383" }
+rats-script = { git = "https://github.com/querygraph/rats", rev = "bead62163c22005f31724050fd0a373268ab8383" }
 regex = "1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1"

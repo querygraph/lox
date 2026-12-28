@@ -1,9 +1,9 @@
 {
-  "id": "lux",
-  "name": "Lux",
+  "id": "lox",
+  "name": "Lox",
   "extension": "/^\\.(cpp|cc|cxx|C|hh|hpp|hxx|h)$/",
   "publisher": "firstpair",
-  "displayName": "Lux for C++",
+  "displayName": "Lox for C++",
   "version": "0.2.0",
   "description": "Verify C++ functions with FTLC and both AnTT kernels. Review contracts and see exactly what remains open.",
   "offers": [
@@ -13,149 +13,149 @@
   ],
   "commands": [
     {
-      "command": "lux.openProof",
+      "command": "lox.openProof",
       "title": "Open Generated AnTT",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.reviewRule",
+      "command": "lox.reviewRule",
       "title": "Review the Rule",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.copyReview",
+      "command": "lox.copyReview",
       "title": "Copy Rule Review",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.reviewCurrent",
+      "command": "lox.reviewCurrent",
       "title": "Review Open Claims from the Last Check",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.reviewReport",
+      "command": "lox.reviewReport",
       "title": "Review Open Claims from a Report",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.compareReports",
+      "command": "lox.compareReports",
       "title": "Compare Saved Verdicts",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.checkReplay",
+      "command": "lox.checkReplay",
       "title": "Check Replay against Saved History",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.reviewRelease",
+      "command": "lox.reviewRelease",
       "title": "Review Open Claims from the Den",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.verifyRattle",
+      "command": "lox.verifyRattle",
       "title": "Verify Saved Rattle Package",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.verifyProject",
+      "command": "lox.verifyProject",
       "title": "Verify the PluPlu Project",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.openTypeSecPolicy",
+      "command": "lox.openTypeSecPolicy",
       "title": "Open TypeSec Policy",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.runTypeSecDemo",
+      "command": "lox.runTypeSecDemo",
       "title": "Run TypeSec Demo",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.runTypeSecExample",
+      "command": "lox.runTypeSecExample",
       "title": "Run TypeSec Example",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.saveReport",
+      "command": "lox.saveReport",
       "title": "Save Portable Verdicts…",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.replayProof",
+      "command": "lox.replayProof",
       "title": "Replay the Selected Proof",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.showCoverage",
+      "command": "lox.showCoverage",
       "title": "Show C++ Coverage",
-      "category": "Lux"
+      "category": "Lox"
     },
     {
-      "command": "lux.testProject",
+      "command": "lox.testProject",
       "title": "Run the PluPlu Test Suite",
-      "category": "Lux"
+      "category": "Lox"
     }
   ],
   "menus": {
     "view/title": [
       {
-        "command": "lux.openProof",
-        "when": "view == lux.results && lux.hasResult",
+        "command": "lox.openProof",
+        "when": "view == lox.results && lox.hasResult",
         "group": "navigation@2"
       },
       {
-        "command": "lux.reviewCurrent",
-        "when": "view == lux.results && lux.hasResult",
+        "command": "lox.reviewCurrent",
+        "when": "view == lox.results && lox.hasResult",
         "group": "navigation@3"
       }
     ]
   },
   "settings": {
-    "lux.ftlc": {
+    "lox.ftlc": {
       "type": "string",
       "scope": "machine",
       "default": "",
       "description": "Absolute path to FTLC. Leave empty to use the bundled compiler."
     },
-    "lux.ratExecutable": {
+    "lox.ratExecutable": {
       "type": "string",
       "scope": "machine",
       "default": "",
       "description": "Absolute path to Rat for Den and Rattle commands."
     },
-    "lux.clang": {
+    "lox.clang": {
       "type": "string",
       "scope": "machine",
       "default": "",
       "description": "Absolute path to clang++ for the C++ headers and resource directory."
     },
-    "lux.libclang": {
+    "lox.libclang": {
       "type": "string",
       "scope": "machine",
       "default": "",
       "description": "Absolute path to libclang or its containing folder."
     },
-    "lux.anttContainer": {
+    "lox.anttContainer": {
       "type": "string",
       "scope": "machine",
       "default": "",
       "description": "Name of a running local AnTT container. Leave empty for the isolated bundled checker."
     },
-    "lux.fresh": {
+    "lox.fresh": {
       "type": "boolean",
       "default": false,
       "description": "Check every proof again, including unchanged inputs in this session."
     },
-    "lux.timeout": {
+    "lox.timeout": {
       "type": "integer",
       "default": 120,
       "minimum": 1,
       "maximum": 7200,
       "description": "Seconds allowed for an AnTT replay."
     },
-    "lux.jobs": {
+    "lox.jobs": {
       "type": "integer",
       "default": 2,
       "minimum": 1,

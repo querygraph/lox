@@ -1,12 +1,12 @@
-Lux for C++
+Lox for C++
 Copyright 2026 Alexy Khrabrov
 
-Lux, including the native CLI, is licensed under Apache License 2.0.
+Lox, including the native CLI, is licensed under Apache License 2.0.
 
 The shared editor core under vscode/core comes from querygraph/grotto,
 revision 65434222b5e0745c3fc8c63193d9b2e7ff5f3233, via querygraph/vox
 9328bde42b8f32752b5d9b1ce7012ffece96b952. Apache License 2.0.
-Lux adapts editor.ts, manifest.ts and types.ts for multiple suffixes and
+Lox adapts editor.ts, manifest.ts and types.ts for multiple suffixes and
 an explicit whole-file request. core.json records the upstream hashes.
 
 The saved replay comparison in ../src/status.rs adapts querygraph/rox,
@@ -19,7 +19,7 @@ steps in rox/prover.json, follow Rattle
 https://github.com/anthropics/rattle
 Apache License, Version 2.0
 
-The Lux binary uses rats-layout, rats-flow and rats-script from querygraph/rats,
+The Lox binary uses rats-layout, rats-flow and rats-script from querygraph/rats,
 https://github.com/querygraph/rats, under Apache License 2.0.
 
 The local build includes FTLC 0.4.24 from rysana-os/ftlc and the unmodified

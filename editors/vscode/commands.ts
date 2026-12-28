@@ -13,7 +13,7 @@ type Json = Record<string, unknown>
 
 export function commands(tools:Tools<Judged>) {
   const {context,register,window,current,log,options}=tools
-  const doc=documents(context,'lux-evidence')
+  const doc=documents(context,'lox-evidence')
   const show=async (title:string,body:unknown)=>{
     const text=typeof body==='string'?body:JSON.stringify(body,null,2)
     await window.showTextDocument(await vscode.workspace.openTextDocument(doc(title,text)),{viewColumn:vscode.ViewColumn.Beside,preview:true})
@@ -32,7 +32,7 @@ export function commands(tools:Tools<Judged>) {
   }
   async function progress<T>(title:string,body:(signal:AbortSignal)=>Promise<T>) {
     const controller=new AbortController()
-    return window.withProgress({title:'Lux · '+title,cancellable:true,location:vscode.ProgressLocation.Notification},async(_,token)=>{
+    return window.withProgress({title:'Lox · '+title,cancellable:true,location:vscode.ProgressLocation.Notification},async(_,token)=>{
       const listener=token.onCancellationRequested(()=>controller.abort())
       try {return await body(controller.signal)}
       finally{listener.dispose()}
@@ -112,7 +112,7 @@ export function commands(tools:Tools<Judged>) {
   register('openTypeSecPolicy',example)
   register('runTypeSecExample',async()=>{
     await example()
-    return vscode.commands.executeCommand('lux.verifyFunction',undefined,undefined,'search')
+    return vscode.commands.executeCommand('lox.verifyFunction',undefined,undefined,'search')
   })
   register('runTypeSecDemo',async()=>progress('Checking the policy and a deliberate leak',async s=>{
     const folder=await fs.mkdtemp(path.join(options().cwd,'demo-'))

@@ -1,4 +1,4 @@
-Lux for C++
+Lox for C++
 Copyright 2026 Alexy Khrabrov
 
 The replay comparison in src/status.rs adapts querygraph/rox,
@@ -11,5 +11,5 @@ steps in rox/prover.json, follow Rattle
 https://github.com/anthropics/rattle
 Apache License, Version 2.0
 
-Lux uses libraries from https://github.com/querygraph/rats under
+Lox uses libraries from https://github.com/querygraph/rats under
 Apache License 2.0. See editors/NOTICE for the editor and bundled tools.

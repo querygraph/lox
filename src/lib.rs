@@ -1,4 +1,4 @@
-//! The pure Lux compiler core. Cargo and Rattle start from this same file.
+//! The pure Lox compiler core. Cargo and Rattle start from this same file.
 //! Keep libclang, files, subprocesses and report formats in the CLI.
 #![forbid(unsafe_code)]
 

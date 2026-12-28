@@ -217,7 +217,7 @@ pub fn declarations(text: &str) -> Res<Vec<Function>> {
     }
     let mut lines = lines
         .iter()
-        .skip_while(|s| s.starts_with("from lux.Word use "));
+        .skip_while(|s| s.starts_with("from lox.Word use "));
     let mut defs: Vec<Function> = Vec::new();
     while let Some(signature) = lines.next() {
         let (f, sig) = signature

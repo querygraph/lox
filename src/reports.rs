@@ -88,7 +88,7 @@ pub fn work(data: &Value) -> Result<Value> {
             jobs.push(r);
         }
     }
-    Ok(json!({"format":"lux-work-1","tool":data["tool"],"counts":counts,"jobs":jobs,"proof":false}))
+    Ok(json!({"format":"lox-work-1","tool":data["tool"],"counts":counts,"jobs":jobs,"proof":false}))
 }
 
 fn compare(a: &Value, b: &Value) -> Result<Value> {
@@ -124,7 +124,7 @@ fn compare(a: &Value, b: &Value) -> Result<Value> {
         changes.push(json!({"file":key.0,"function":key.1,"before":x,"after":y,"lost":lost}));
     }
     Ok(
-        json!({"format":"lux-compare-1","proof":false,"tool":a["tool"],"losses":losses,"changes":changes}),
+        json!({"format":"lox-compare-1","proof":false,"tool":a["tool"],"losses":losses,"changes":changes}),
     )
 }
 

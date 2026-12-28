@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetch the pinned FTLC compiler for Lux.
+# Fetch the pinned FTLC compiler for Lox.
 set -eu
 
 version=0.4.24

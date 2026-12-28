@@ -23,10 +23,10 @@ const pinned=(hash:string,paths:(string|undefined)[],name:string)=>{
 }
 const ftlc=pinned(ftlcHashes[platform],[process.env.FTLC,path.join(root,'.tools/ftlc/bin/ftlc')],'FTLC')
 const image=pinned('9eed10cb494f9a5b7b0c7551765ea4f341ee1efc4f582ee9faee5582cc852dc3',
-  [process.env.LUX_ANTT_IMAGE,path.join(root,'target',imageName),...images],'LUX_ANTT_IMAGE')
-const programs=['bin/lux','bin/ftlc']
+  [process.env.LOX_ANTT_IMAGE,path.join(root,'target',imageName),...images],'LOX_ANTT_IMAGE')
+const programs=['bin/lox','bin/ftlc']
 const files:Record<string,string>={
-  'bin/lux':path.join(root,'target/release/lux'),'bin/ftlc':ftlc,
+  'bin/lox':path.join(root,'target/release/lox'),'bin/ftlc':ftlc,
   ['runtime/'+imageName]:image,'LICENSE.txt':path.join(editors,'LICENSE'),'NOTICE.txt':path.join(editors,'NOTICE')
 }
 for (const name of ['volume.cpp','privacy.cpp']) files['example/'+name]=path.join(folder,'example',name)

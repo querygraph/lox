@@ -1,14 +1,14 @@
-# Lux for C++
+# Lox for C++
 
-Use **Lux: Check Setup** in a trusted folder. The local VSIX contains
+Use **Lox: Check Setup** in a trusted folder. The local VSIX contains
 the native Rust checker, FTLC 0.4.24 and the portable two-kernel AnTT
 image. Install clang++ with libclang and start a local Docker engine.
 The setup proof runs entirely on a built-in example.
 
-1. Run **Lux: Open an Example**. Select **Verify limit** above the function.
+1. Run **Lox: Open an Example**. Select **Verify limit** above the function.
 2. Change the returned 100 to 99. Verify without saving. The counterexample
    at 101 appears in Problems. Restore the function and verify again.
-3. In the Lux view, inspect the rule and the generated AnTT. Approving a rule
+3. In the Lox view, inspect the rule and the generated AnTT. Approving a rule
    stores a digest in your editor. A changed approval is separate from a
    changed proof. Export approvals for the native checker's `--approved` option.
 4. Choose **Verify Every Function in This File** to see each verdict,
@@ -18,7 +18,7 @@ The setup proof runs entirely on a built-in example.
 Use `//@ returns expression` or `//@ ensures result == expression` immediately
 above a function. Optional `//@ requires condition` clauses constrain the
 inputs. Put an executable AnTT specification in a sibling `.antt` file
-instead of inline rules when appropriate. Lux snapshots unsaved buffers,
+instead of inline rules when appropriate. Lox snapshots unsaved buffers,
 their local includes and companion files in private extension storage.
 It does not run the user's program to search for a counterexample.
 

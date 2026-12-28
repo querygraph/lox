@@ -11,7 +11,7 @@ import {commands} from './commands.ts'
 export function create():Adapter<Outline,Raw,Judged>{
   const checks=new Checks()
   return {
-    id:'lux', name:'Lux', extension:'.cpp', extensions:suffixes,
+    id:'lox', name:'Lox', extension:'.cpp', extensions:suffixes,
     outline, setup, read, rule, commands,
     example:'example/volume.cpp',
     capture({file}){

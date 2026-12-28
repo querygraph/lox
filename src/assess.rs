@@ -9,7 +9,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use clang::Clang;
-use lux::{evaluate, ir::Function, reverse};
+use lox::{evaluate, ir::Function, reverse};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
@@ -162,7 +162,7 @@ impl Assessment<'_> {
             report["example"] = json!({"inputs":xs,"result":actual,"observed":a,"expected":b});
             return Ok(report);
         }
-        let claim = format!("lux.checked_{}", f.name);
+        let claim = format!("lox.checked_{}", f.name);
         match proof::replay(dir, std::slice::from_ref(&claim), self.timeout) {
             Ok(hashes) => {
                 report["verdict"] = json!("proved");
@@ -188,8 +188,8 @@ fn approved(opt: &Options, path: &Path, rows: &mut [Value]) -> Result<()> {
     let file = file.canonicalize()?;
     let data: Value = serde_json::from_slice(&fs::read(&file)?)?;
     ensure!(
-        data["format"] == "approved-rules-1" && data["tool"] == "lux",
-        "expected Lux approved-rules-1"
+        data["format"] == "approved-rules-1" && data["tool"] == "lox",
+        "expected Lox approved-rules-1"
     );
     let mut approved = BTreeMap::new();
     for row in data["rules"].as_array().context("missing rules")? {
@@ -238,7 +238,7 @@ pub fn portable(file: &str, rows: &[Value]) -> Value {
         let asked=r["asked"].as_array().unwrap().iter().map(|x|json!({"text":x,"verdict":r["verdict"]})).collect::<Vec<_>>();
         json!({"file":file,"function":r["id"],"line":r["line"],"verdict":r["verdict"],"given":r["given"],"asked":asked,"why":why})
     }).collect::<Vec<_>>();
-    json!({"format":"verdicts-1","tool":"lux","functions":functions})
+    json!({"format":"verdicts-1","tool":"lox","functions":functions})
 }
 
 fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
@@ -351,7 +351,7 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
     };
     let verdicts = portable(filename, &rows);
     Ok(
-        json!({"format":"lux-assessment-1","source":digest(&source),"file":filename,"ftlc":version.trim(),"compiler":digest(fs::read(ftlc)?),
+        json!({"format":"lox-assessment-1","source":digest(&source),"file":filename,"ftlc":version.trim(),"compiler":digest(fs::read(ftlc)?),
         "libclang":clang::get_version(),"inputs":inputs,"status":status,"functions":rows,"verdicts":verdicts}),
     )
 }

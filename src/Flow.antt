@@ -1,6 +1,6 @@
 -- A flag is on when control may reach that destination.
 -- The order is successor, break, continue and return.
-from lux.Word use Bit, on, off, and1, or1, inv1
+from lox.Word use Bit, on, off, and1, or1, inv1
 
 abbrev pub Flow : Type 0
 Flow = (Bit × Bit) × (Bit × Bit)

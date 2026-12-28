@@ -230,7 +230,7 @@ pub fn model(fs: &[Function]) -> String {
         ));
     }
     format!(
-        "from lux.Word use {}\n{text}",
+        "from lox.Word use {}\n{text}",
         names.into_iter().collect::<Vec<_>>().join(", ")
     )
 }

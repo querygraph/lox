@@ -45,7 +45,7 @@ pub fn launch(archive: Option<&Path>) -> Result<Command> {
     let mut state = inspect()?;
     if !state.status.success() {
         let archive = archive.context(
-            "portable AnTT image unavailable. Set LUX_ANTT_IMAGE to vox-antt-linux-amd64.tar.gz",
+            "portable AnTT image unavailable. Set LOX_ANTT_IMAGE to vox-antt-linux-amd64.tar.gz",
         )?;
         let bytes = fs::read(archive).context("opening the portable AnTT image")?;
         ensure!(digest(bytes) == ARCHIVE, "unexpected AnTT archive hash");

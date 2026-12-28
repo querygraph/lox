@@ -1,6 +1,6 @@
 // Adapted from querygraph/rox, rox/src/status.rs, blob d1d5ea0d57e6f29a921383d52b46a43dc6b1fb0a.
 // Copyright 2026 Alexy Khrabrov. Apache-2.0, see ../editors/LICENSE.
-// The local report format has a Lux prefix.
+// The local report format has a Lox prefix.
 //! Compare a fresh Rat admission replay to the Den history obtained by Rat.
 //! Inputs must come from trusted runs. This comparison neither signs nor dates a proof.
 use serde_json::{Value, json};
@@ -176,7 +176,7 @@ pub fn status(replay: &Value, info: &Value, since: u64) -> Result<Value, String>
         "no-observation"
     };
     Ok(
-        json!({"format":"lux-status-1","status":state,"name":name,"version":version,"archive_sha256":replay["archive_sha256"],
+        json!({"format":"lox-status-1","status":state,"name":name,"version":version,"archive_sha256":replay["archive_sha256"],
         "since":since,"replay_started":started,"replay_ended":replay["ended"],"packages":replay["packages"],"inputs":package["inputs"],"admission":admission,"latest":latest,"conclusive":conclusive,"last_matching_success":success}),
     )
 }

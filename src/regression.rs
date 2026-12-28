@@ -52,7 +52,7 @@ pub fn drivers(root: &Path, ftlc: &Path, build: &Path, timeout: u64) -> Result<V
                 } else {
                     let oracle = root.join("tests/level_oracle.lean");
                     let lean = std::env::var_os("LEAN").unwrap_or_else(|| "lean".into());
-                    let version = std::env::var("LUX_LEAN_VERSION")
+                    let version = std::env::var("LOX_LEAN_VERSION")
                         .unwrap_or_else(|_| "+leanprover/lean4:v4.38.0-rc1".into());
                     let mut cmd = Command::new(lean);
                     if !version.is_empty() {

@@ -1,5 +1,5 @@
 use super::proof;
-use lux::{
+use lox::{
     evaluate,
     ir::{Expr, Function, mask},
     ops, reverse, word,
@@ -53,23 +53,23 @@ fn no_unchecked_equations() {
 #[test]
 fn reject_incomplete_evidence() {
     let modules = "\"cache\": 6 modules checked; not checked: 0 files with statements alone, 0 second files with the same items; not read: 1 other file, the folder \"cache/records\"";
-    let theorem = "\"lux.checked_f\" : \"lux.Goals.Goal_f\"\n-- it rests on 9 other items; items that took an answer from native code: 0; axioms: none";
+    let theorem = "\"lox.checked_f\" : \"lox.Goals.Goal_f\"\n-- it rests on 9 other items; items that took an answer from native code: 0; axioms: none";
     let log = format!(
-        "{}  antt\n{}  core\n----- Lux replay -----\n\
+        "{}  antt\n{}  core\n----- Lox replay -----\n\
          kernel: new\n{modules}\nkernel: proved\n{modules}\nchecked: 123 items\n\
          native extensions enabled: none; items that took an answer from native code: 0\n\n\
          {theorem}\npassed\n",
         "a".repeat(64),
         "b".repeat(64),
     );
-    let claims = ["lux.checked_f".to_string()];
+    let claims = ["lox.checked_f".to_string()];
     proof::evidence(&log, &claims).unwrap();
     let large = log.replace("not checked:", "left for last: 1 large proof; not checked:");
     proof::evidence(&large, &claims).unwrap();
     assert!(proof::evidence(&large.replacen("0 files", "1 file", 1), &claims).is_err());
     let extra = theorem.replace("_f", "_g");
     let both = log.replace("passed", &format!("{extra}\npassed"));
-    let requested = ["lux.checked_g".into(), "lux.checked_f".into()];
+    let requested = ["lox.checked_g".into(), "lox.checked_f".into()];
     proof::evidence(&both, &requested).unwrap();
     assert!(proof::evidence(&both, &claims).is_err());
     assert!(proof::evidence(&both, &[claims[0].clone(), claims[0].clone()]).is_err());
@@ -83,7 +83,7 @@ fn reject_incomplete_evidence() {
         both.replace(&extra, &extra.replace("axioms: none", "axioms: X")),
         log.replace("passed", "native extensions enabled: Bad\npassed"),
         log.replace("passed", "kernel: proved\npassed"),
-        log.replace("passed", "----- Lux replay -----\npassed"),
+        log.replace("passed", "----- Lox replay -----\npassed"),
         log.replace("passed", "-- it rests on 1 other item; items that took an answer from native code: 0; axioms: none\npassed"),
     ] {
         assert!(proof::evidence(&bad, &claims).is_err(), "{bad}");

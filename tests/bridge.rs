@@ -7,9 +7,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn lux(dir: &Path, args: &[&str], expected: i32) -> Value {
+fn lox(dir: &Path, args: &[&str], expected: i32) -> Value {
     json_output(
-        Command::new(env!("CARGO_BIN_EXE_lux"))
+        Command::new(env!("CARGO_BIN_EXE_lox"))
             .current_dir(dir)
             .args(args)
             .arg("--json"),
@@ -30,7 +30,7 @@ fn json_output(cmd: &mut Command, expected: i32) -> Value {
 }
 
 fn ftlc() -> Command {
-    Command::new(env::var_os("FTLC").expect("run make lux-test"))
+    Command::new(env::var_os("FTLC").expect("run make lox-test"))
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
     let mut input = tempfile::tempfile().unwrap();
     input.write_all(buffer.as_bytes()).unwrap();
     input.rewind().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_lux"))
+    let out = Command::new(env!("CARGO_BIN_EXE_lox"))
         .current_dir(dir)
         .args(["functions", "volume.cpp", "--stdin", "--json"])
         .stdin(Stdio::from(input))
@@ -62,7 +62,7 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
         String::from_utf8_lossy(&out.stderr)
     );
     let outline: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(outline["format"], "lux-functions-1");
+    assert_eq!(outline["format"], "lox-functions-1");
     assert_eq!(outline["proof"], false);
     let first = &outline["functions"][0];
     assert_eq!(first["id"], "limit");
@@ -73,12 +73,12 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
     let check = |text: &str, folder: &str, exit: i32| {
         fs::write(&file, text).unwrap();
         // Keep --out relative. The Intel FTLC runner requires an absolute -o.
-        let report = lux(
+        let report = lox(
             dir,
             &["assess", "volume.cpp", "--only", "limit", "--out", folder],
             exit,
         );
-        assert_eq!(report["format"], "lux-assessment-1");
+        assert_eq!(report["format"], "lox-assessment-1");
         assert_eq!(report["verdicts"]["format"], "verdicts-1");
         assert_eq!(report["functions"].as_array().unwrap().len(), 1);
         assert_eq!(report["functions"][0]["id"], "limit");
@@ -97,7 +97,7 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
     assert!(row.get("evidence").is_none());
     let restored = check(&buffer, "restored", 0);
     assert_eq!(before["verdicts"], restored["verdicts"]);
-    if let Some(rox) = env::var_os("LUX_TEST_ROX") {
+    if let Some(rox) = env::var_os("LOX_TEST_ROX") {
         check_rox_reports(dir, Path::new(&rox));
     }
     for report in [before, restored] {
@@ -126,11 +126,11 @@ fn check_rox_reports(dir: &Path, rox: &Path) {
         let input = |state: &str| dir.join(state).join(name);
         let work = json_output(Command::new(rox).arg("work").arg(input("edited")), 0);
         assert_eq!(work["format"], "rox-work-1");
-        assert_eq!(work["tool"], "lux");
+        assert_eq!(work["tool"], "lox");
         assert_eq!(work["items"][0]["function"], "limit");
         assert_eq!(work["items"][0]["verdict"], "refuted");
         if name == "report.json" {
-            assert_eq!(work["scope"]["format"], "lux-assessment-1");
+            assert_eq!(work["scope"]["format"], "lox-assessment-1");
         }
         for (state, exit, lost) in [("edited", 1, 2), ("restored", 0, 0)] {
             let result = json_output(
@@ -141,7 +141,7 @@ fn check_rox_reports(dir: &Path, rox: &Path) {
                 exit,
             );
             assert_eq!(result["format"], "rox-compare-1");
-            assert_eq!(result["tool"], "lux");
+            assert_eq!(result["tool"], "lox");
             assert_eq!(result["passed"], exit == 0);
             // Rox counts both the function verdict and its one result rule.
             assert_eq!(result["lost"], lost);
@@ -157,7 +157,7 @@ fn two_kernels_and_native_round_trip() {
         .unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let d = tmp.path();
-    let report = lux(
+    let report = lox(
         d,
         &["build", checkout.to_str().unwrap(), "--out", "checked"],
         0,
@@ -188,8 +188,8 @@ fn two_kernels_and_native_round_trip() {
             fs::read(d.join("checked").join(unit["object"].as_str().unwrap())).unwrap()
         );
     }
-    // Compile both a handwritten specification and Lux's own model.
-    lux(
+    // Compile both a handwritten specification and Lox's own model.
+    lox(
         d,
         &[
             "build",
@@ -201,7 +201,7 @@ fn two_kernels_and_native_round_trip() {
         ],
         0,
     );
-    lux(d, &["build", "checked/src/Code.antt", "--out", "again"], 0);
+    lox(d, &["build", "checked/src/Code.antt", "--out", "again"], 0);
     fs::write(d.join("test.cpp"), include_str!("native.cpp")).unwrap();
     for output in ["native", "again"] {
         assert!(
@@ -217,9 +217,9 @@ fn two_kernels_and_native_round_trip() {
         assert!(Command::new(d.join("client")).status().unwrap().success());
     }
     let verify = ["verify", "checked/src/Code.antt", "again"];
-    lux(d, &verify, 0);
+    lox(d, &verify, 0);
     fs::write(d.join("again/generated.o"), b"changed").unwrap();
-    let failure = lux(d, &verify, 2);
+    let failure = lox(d, &verify, 2);
     assert!(failure["error"].as_str().unwrap().contains("saved files"));
 }
 
@@ -230,7 +230,7 @@ fn mutations_fail_closed() {
     let d = tmp.path();
     fs::write(d.join("edit.antt"), include_str!("../pluplu/Spec.antt")).unwrap();
     fs::write(d.join("Proof.antt"), include_str!("../pluplu/Proof.antt")).unwrap();
-    let spec = lux(d, &["model", "edit.antt", "--out", "model"], 0);
+    let spec = lox(d, &["model", "edit.antt", "--out", "model"], 0);
     assert_eq!(spec["claims"], serde_json::json!([]));
     assert!(!d.join("model/generated.o").exists());
     let original = fs::read_to_string(d.join("model/generated.cpp")).unwrap();
@@ -242,7 +242,7 @@ fn mutations_fail_closed() {
         let altered = original.replacen(old, new, 1);
         assert_ne!(original, altered);
         fs::write(d.join("edit.cpp"), altered).unwrap();
-        let failure = lux(
+        let failure = lox(
             d,
             &[
                 "build",
@@ -264,10 +264,10 @@ fn mutations_fail_closed() {
     for declaration in ["bad : Bit\nbad = ?", "axiom bad : Bit"] {
         fs::write(
             d.join("bad.antt"),
-            format!("from lux.Word use Bit\n{declaration}\n"),
+            format!("from lox.Word use Bit\n{declaration}\n"),
         )
         .unwrap();
-        lux(
+        lox(
             d,
             &[
                 "check", "edit.cpp", "--only", "node_tag", "--proof", "bad.antt",
@@ -292,10 +292,10 @@ fn unsupported_and_ambiguous_code() {
         "unsigned f(unsigned x){return x / 0;}",
     ] {
         fs::write(d.join("unsupported.cpp"), text).unwrap();
-        lux(d, &["model", "unsupported.cpp", "--only", "f"], 2);
+        lox(d, &["model", "unsupported.cpp", "--only", "f"], 2);
     }
-    lux(d, &["check", "unsupported.cpp", "--only", "f"], 2);
+    lox(d, &["check", "unsupported.cpp", "--only", "f"], 2);
     fs::write(d.join("unsupported.antt"), "axiom skip : Bit\n").unwrap();
-    lux(d, &["build", "unsupported.antt", "--out", "no"], 2);
+    lox(d, &["build", "unsupported.antt", "--out", "no"], 2);
     assert!(!d.join("no").exists());
 }

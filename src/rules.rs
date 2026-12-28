@@ -4,7 +4,7 @@
 use crate::frontend;
 use anyhow::{Context, Result, bail, ensure};
 use clang::Clang;
-use lux::{
+use lox::{
     ir::{Expr, Function, Term},
     word,
 };
@@ -189,7 +189,7 @@ impl Rule {
         fs::write(
             dir.join("src/Goals.antt"),
             format!(
-                "use lux.Code\nuse lux.Spec\nuse lux.Word\nfrom lux.Word use W32, W64, Bit\n\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → Word.Same ({actual}) ({expected})\n"
+                "use lox.Code\nuse lox.Spec\nuse lox.Word\nfrom lox.Word use W32, W64, Bit\n\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → Word.Same ({actual}) ({expected})\n"
             ),
         )?;
         Ok(())

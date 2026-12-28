@@ -156,6 +156,6 @@ pub fn list(clang: &Clang, path: &Path, text: &str) -> Result<Vec<Item>> {
 pub fn report(path: &Path, text: &str) -> Result<Value> {
     let clang = Clang::new().map_err(anyhow::Error::msg)?;
     Ok(
-        json!({"format":"lux-functions-1","proof":false,"source":digest(text),"functions":list(&clang,path,text)?}),
+        json!({"format":"lox-functions-1","proof":false,"source":digest(text),"functions":list(&clang,path,text)?}),
     )
 }

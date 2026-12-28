@@ -11,7 +11,7 @@ use std::{
 
 const RATTLE: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
 const CRATES: [&str; 3] = ["flow", "layout", "script"];
-const PACKAGES: [&str; 4] = ["lux_core", "rats_layout", "rats_flow", "rats_script"];
+const PACKAGES: [&str; 4] = ["lox_core", "rats_layout", "rats_flow", "rats_script"];
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     let result = cmd.output().with_context(|| format!("running {cmd:?}"))?;
@@ -125,24 +125,24 @@ fn check_proof(report: &Value) -> Result<Vec<String>> {
 }
 
 fn prove_core(rats: &Path) -> Result<Vec<String>> {
-    let lux = rats.with_file_name("lux");
+    let lox = rats.with_file_name("lox");
     let inputs = ["rat.toml", "rat.lock", "src", "proofs"];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let original = sources(root, &inputs)?;
     for (path, bytes) in &original {
-        let dest = lux.join(path);
+        let dest = lox.join(path);
         fs::create_dir_all(dest.parent().unwrap())?;
         fs::write(dest, bytes)?;
     }
-    let raw = output(Command::new("rat").current_dir(&lux).args([
+    let raw = output(Command::new("rat").current_dir(&lox).args([
         "--offline",
         "prove",
         "--locked",
         "--json",
     ]))?;
     ensure!(
-        original == sources(root, &inputs)? && original == sources(&lux, &[""])?,
-        "Lux inputs changed during proof"
+        original == sources(root, &inputs)? && original == sources(&lox, &[""])?,
+        "Lox inputs changed during proof"
     );
     let report = serde_json::from_slice(&raw)?;
     let proved = check_proof(&report)?;
@@ -150,11 +150,11 @@ fn prove_core(rats: &Path) -> Result<Vec<String>> {
     // Ask Rat which inputs it actually resolved. Also check the proof preludes.
     output(
         Command::new("rat")
-            .current_dir(&lux)
+            .current_dir(&lox)
             .args(["--offline", "vendor"]),
     )?;
     for name in CRATES {
-        let from_rat = lux.join("vendor").join(format!("rats_{name}"));
+        let from_rat = lox.join("vendor").join(format!("rats_{name}"));
         let from_cargo = rats.join("crates").join(name);
         let inputs = ["src", "proofs", "rat.toml"];
         ensure!(
@@ -279,7 +279,7 @@ fn rox() -> Result<()> {
 fn reject_incomplete_proofs_and_changed_inputs() -> Result<()> {
     let mut report = serde_json::json!({"rattle": RATTLE, "packages": [
         {"name":"rats_layout","proved":true}, {"name":"rats_flow","proved":true},
-        {"name":"lux_core","proved":true}, {"name":"rats_script","proved":true}
+        {"name":"lox_core","proved":true}, {"name":"rats_script","proved":true}
     ]});
     check_proof(&report)?;
     let mut old = report.clone();

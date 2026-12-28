@@ -5,7 +5,7 @@ import type {Found, FunctionList, Result, Row, Rule, Snapshot, Verdict} from './
 import {headline, verdicts} from './core/verdicts.ts'
 import {inside} from './sources.ts'
 
-export type Outline = FunctionList & {format: 'lux-functions-1'}
+export type Outline = FunctionList & {format: 'lox-functions-1'}
 export interface Entry {
   id: string
   line: number
@@ -22,7 +22,7 @@ export interface Entry {
   evidence?: {claim: string, kernels: string[], tools: string[], sha256: Record<string, string>}
 }
 export interface Report {
-  format: 'lux-assessment-1'
+  format: 'lox-assessment-1'
   status: string
   file: string
   source: string
@@ -39,14 +39,14 @@ export interface Judged extends Found {entry: Entry, raw: Raw}
 const sha = /^[a-f0-9]{64}$/
 const kernels = ['61008ed2c260628a2a73fdce1643d9cdcaeb02d94f9e0acd66c128da80c577f8',
   '388fc89b22a125f72d275cb5bb737d1a2d8ff206ea02c2fe69ac8119aa8a3be7']
-const bad = (why: string) => Error('Incomplete Lux evidence. ' + why)
+const bad = (why: string) => Error('Incomplete Lox evidence. ' + why)
 
 export async function checkEvidence(row: Entry, folder: string) {
   if (row.verdict !== 'proved') return
   const e = row.evidence
   if (!e || !row.rule || !row.asked?.length || !sha.test(row.rule.digest) ||
       !/^goal-\d+$/.test(row.project || '') || !/^[A-Za-z_]\w*$/.test(row.export || '') ||
-      e.claim !== 'lux.checked_' + row.export || e.kernels?.join() !== 'new,proved' ||
+      e.claim !== 'lox.checked_' + row.export || e.kernels?.join() !== 'new,proved' ||
       e.tools?.join() !== kernels.join()) throw bad('The claim or kernel identity is missing.')
   const project = path.join(folder, 'proofs', row.project!)
   const artifacts = ['src/Word.antt','src/Lib.antt','src/Goals.antt','src/Code.antt','src/Spec.antt','antt-project.json','kernels.log']
@@ -57,8 +57,8 @@ export async function checkEvidence(row: Entry, folder: string) {
     if (hash(bytes) !== e.sha256?.[name]) throw bad(name + ' changed.')
     docs.set(name, bytes.toString())
   }
-  const log = docs.get('kernels.log')!.split('----- Lux replay -----\n').at(-1)!
-  const line = '"' + e.claim + '" : "lux.Goals.Goal_' + row.export + '"\n'
+  const log = docs.get('kernels.log')!.split('----- Lox replay -----\n').at(-1)!
+  const line = '"' + e.claim + '" : "lox.Goals.Goal_' + row.export + '"\n'
   if (log.split(line).length !== 2 || !/^-- it rests on \d+ other items?; items that took an answer from native code: 0; axioms: none$/m.test(log.split(line)[1].split('\n')[0]) ||
     !log.endsWith('\npassed\n') || [...log.matchAll(/^kernel: (.+)$/gm)].map(m => m[1]).join() !== 'new,proved' ||
     docs.get('src/Spec.antt') !== row.rule.contract.spec ||
@@ -70,7 +70,7 @@ export async function checkEvidence(row: Entry, folder: string) {
 
 export async function validate(raw: Raw, snapshot: Snapshot, only?: string) {
   const r = raw.report
-  if (r.format !== 'lux-assessment-1' || r.source !== hash(snapshot.files[snapshot.file]) ||
+  if (r.format !== 'lox-assessment-1' || r.source !== hash(snapshot.files[snapshot.file]) ||
       r.file !== path.basename(snapshot.file) || !Array.isArray(r.functions) || !r.functions.length ||
       !sha.test(r.compiler) || !r.ftlc.startsWith('ftlc ') || r.inputs[r.file] !== r.source) throw bad('The report is for another input.')
   const root = path.join(raw.folder,'source')

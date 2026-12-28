@@ -1,29 +1,31 @@
-# Lux
+# Lox
 
-Lux is a native Rust compiler and proof driver for a small fragment of C++23
+See [UniRox](UNIROX.md) for the shared verification platform and how to contribute.
+
+Lox is a native Rust compiler and proof driver for a small fragment of C++23
 and AnTT. The first target is PluPlu built with FTLC. Ordinary PluPlu builds
-and executables have no dependency on Lux or a prover.
+and executables have no dependency on Lox or a prover.
 
-Lux, including its native CLI, is licensed under the [Apache License 2.0](LICENSE).
+Lox, including its native CLI, is licensed under the [Apache License 2.0](LICENSE).
 See [NOTICE](NOTICE) for attribution and [editors/NOTICE](editors/NOTICE)
 for the separate terms of bundled tools.
 
 ## Check PluPlu
 
-Run these commands at the root of the Lux checkout. The Make targets use
+Run these commands at the root of the Lox checkout. The Make targets use
 a sibling PluPlu checkout at `../pluplu` by default. Set `PLUPLU` to check
-another checkout, for example `make lux-check PLUPLU=../pluca`.
+another checkout, for example `make lox-check PLUPLU=../pluca`.
 
 ```sh
-make lux-check
+make lox-check
 export PATH="$PWD/target/debug:$PATH"
-lux model ../pluplu/src/fast_tc.cpp --only FK::under
-lux build ../pluplu --out build/checked
-lux verify ../pluplu build/checked
+lox model ../pluplu/src/fast_tc.cpp --only FK::under
+lox build ../pluplu --out build/checked
+lox verify ../pluplu build/checked
 ```
 
 A directory selects the bundled [specification](pluplu/Spec.antt) and
-[proofs](pluplu/Proof.antt). Lux reads the source list from PluPlu's Makefile,
+[proofs](pluplu/Proof.antt). Lox reads the source list from PluPlu's Makefile,
 compiles each unit with `-std=c++23 -O3`, and compares the linked program
 with a direct FTLC build. The [16 selected definitions](src/pluplu.rs)
 include the following examples.
@@ -53,31 +55,31 @@ uint32_t smaller(uint32_t x, uint32_t y) { return x < y ? x : y; }
 Save the independent specification as `pick.antt`.
 
 ```antt
-from lux.Word use W32, choose, lt32
+from lox.Word use W32, choose, lt32
 
 abbrev pub smaller : W32 → W32 → W32
 smaller x y = choose (lt32 x y) x y
 ```
 
 ```sh
-lux check pick.cpp
-lux model pick.cpp --only smaller > extracted.antt
-lux build pick.antt --out build/pick
-lux verify pick.antt build/pick
-lux build extracted.antt --out build/round-trip
+lox check pick.cpp
+lox model pick.cpp --only smaller > extracted.antt
+lox build pick.antt --out build/pick
+lox verify pick.antt build/pick
+lox build extracted.antt --out build/round-trip
 ```
 
 Swap the two results in `pick.cpp` and repeat the first command. The
 elaborator refuses the equality. A refusal can also mean that an equality
-needs a handwritten proof. Lux tries reflexivity by default. Pass
+needs a handwritten proof. Lox tries reflexivity by default. Pass
 `--proof FILE.antt` to supply `pub proof_smaller : Goals.Goal_smaller` with
-`use lux.Goals`. The generated root checks the proof against the exact
+`use lox.Goals`. The generated root checks the proof against the exact
 equality. Look at `src/Goals.antt` under the output directory to see the type.
 
 For the full handwritten example and a native client, run
 
 ```sh
-lux build pluplu/Spec.antt --proof pluplu/Proof.antt --out build/words
+lox build pluplu/Spec.antt --proof pluplu/Proof.antt --out build/words
 .tools/ftlc/bin/ftlc -std=c++23 -O3 -Ibuild/words tests/native.cpp \
     build/words/generated.o -o build/words-client
 build/words-client
@@ -106,14 +108,14 @@ file inventory.
 
 The C++ reader accepts free functions and static methods with at least one
 parameter. Bodies may bind initialized locals and branch with `if` when
-both paths return. Lux can inline direct, nonrecursive calls to supported
+both paths return. Lox can inline direct, nonrecursive calls to supported
 functions defined in the same translation unit. It checks every branch.
 
 Values are Booleans and unsigned 32- or 64-bit words. The reader supports
 typed conversions, bitwise operations, in-range constant shifts, comparisons,
 logical operations, conditional expressions and wrapping addition, subtraction
 and multiplication. Division and remainder require a constant power of two.
-Lux declines ambiguous overloads, signed arithmetic, variable shifts, pointers,
+Lox declines ambiguous overloads, signed arithmetic, variable shifts, pointers,
 mutation, loops, instance calls, indirect calls and recursion.
 
 In a project build, `definitions.json` lists each definition and its first
@@ -122,34 +124,34 @@ the body. Check `report.json` for the selected claims and kernel results.
 
 The executable AnTT subset uses single-clause `abbrev pub` definitions with
 `Bit`, `W32` and `W64` interfaces, positional arguments, prefix operations from
-`lux.Word`, pairs, projections and earlier definitions. Products put the low
-half first. See `lux model` for executable syntax. The companion proof is
+`lox.Word`, pairs, projections and earlier definitions. Products put the low
+half first. See `lox model` for executable syntax. The companion proof is
 ordinary AnTT and is never compiled into the native unit.
 
 ## Rust and Rattle
 
-Cargo and [Rat](rat.toml) use the same [Lux library root](src/lib.rs).
+Cargo and [Rat](rat.toml) use the same [Lox library root](src/lib.rs).
 Keep compiler logic in safe Rust. Put reusable functions, contracts and
 counterexamples in [Rats](https://github.com/querygraph/rats), shared
-with Box. Lux re-exports `lux::layout`, `lux::flow` and `lux::script`.
-The word representation, lowering, evaluation and code generators live in Lux.
+with Box. Lox re-exports `lox::layout`, `lox::flow` and `lox::script`.
+The word representation, lowering, evaluation and code generators live in Lox.
 
-Lux and Box share the `rats-script` rule for a complete replay. Lux checks
+Lox and Box share the `rats-script` rule for a complete replay. Lox checks
 one summary from each kernel in order, then matches the requested names
 against the actual theorem and goal names. Each theorem needs its own
 report showing zero native answers and no axioms. `script::complete`
 requires a nonempty request and equal counts of requested, reported and
 distinct trusted results. A duplicate or an extra untrusted theorem fails
-the replay. The parser stays in Lux.
+the replay. The parser stays in Lox.
 
 | Command | What it checks |
 | --- | --- |
-| `make lux-test` | Rust tests and live C++ checks with FTLC and both AnTT kernels |
-| `make lux-interop` | Edit and repair a real C++ rule, then run Rox work and compare on native and portable reports |
-| `make lux-prove` | The Lux library and its three Rats dependencies together, then the shared native tests, direct contracts and three deliberate faults |
-| `make lux-rox` | Safety, absence of panics, termination and every `//@` rule in all three Rats crates |
-| `make lux-rattle` | Everything in `lux-prove` plus the shared compatibility probes, recorded in `target/rattle.json` |
-| `make lux-den` | The four package proofs and a standalone Rats script fetched from a signed Den |
+| `make lox-test` | Rust tests and live C++ checks with FTLC and both AnTT kernels |
+| `make lox-interop` | Edit and repair a real C++ rule, then run Rox work and compare on native and portable reports |
+| `make lox-prove` | The Lox library and its three Rats dependencies together, then the shared native tests, direct contracts and three deliberate faults |
+| `make lox-rox` | Safety, absence of panics, termination and every `//@` rule in all three Rats crates |
+| `make lox-rattle` | Everything in `lox-prove` plus the shared compatibility probes, recorded in `target/rattle.json` |
+| `make lox-den` | The four package proofs and a standalone Rats script fetched from a signed Den |
 
 The live bridge compares FTLC units byte for byte with direct builds, runs
 two generated implementations on 65,536 inputs each, and checks rejection
@@ -157,15 +159,15 @@ of bad masks, shifts, packing, holes, axioms, and changed artifacts.
 
 ### Rox editor compatibility
 
-`make lux-test` also exercises the native calls used by the Rox extension.
-`lux functions FILE --stdin --json` returns UTF-8 byte offsets for the
+`make lox-test` also exercises the native calls used by the Rox extension.
+`lox functions FILE --stdin --json` returns UTF-8 byte offsets for the
 unsaved buffer. The editor writes that snapshot and its local headers to a
-private directory before calling `lux assess FILE --only NAME --out DIR --json`.
-Keep the `lux-functions-1`, `lux-assessment-1` and nested `verdicts-1`
+private directory before calling `lox assess FILE --only NAME --out DIR --json`.
+Keep the `lox-functions-1`, `lox-assessment-1` and nested `verdicts-1`
 formats in sync with the [adapter](editors/vscode/runner.ts).
 
-Run `make lux-interop ROX=/path/to/rox` with the CLI bundled in the combined
-Rox extension. It must read the full `lux-assessment-1` report as well as
+Run `make lox-interop ROX=/path/to/rox` with the CLI bundled in the combined
+Rox extension. It must read the full `lox-assessment-1` report as well as
 its portable verdicts. For each format the test requires Rox to report
 the lost function and rule, then no losses after repair.
 
@@ -182,12 +184,12 @@ Use a prepared Rat 0.3.0 installation with the Rattle revision in
 [rat.lock](rat.lock). For the separate Rox check,
 install Rox at `.tools/rox/bin/rox`, put it on PATH or set `ROX=/path/to/rox`.
 The shared checker validates the source digests, prover, target, functions
-and rules before Lux saves `target/layout.rs.rox.json`,
+and rules before Lox saves `target/layout.rs.rox.json`,
 `target/flow.rs.rox.json` and `target/script.rs.rox.json`.
 
 ### Check the proof list with a Den script
 
-`make lux-den` needs a Rat build with `rat script` support. With no
+`make lox-den` needs a Rat build with `rat script` support. With no
 `RAT_DEN` set, the test creates a temporary signed Den. To read an existing
 Den, set `RAT_DEN` to its path or URL and `RAT_DEN_KEY` to its public key.
 The test makes no changes to a configured Den.
@@ -206,10 +208,10 @@ Edit [rats-layout](https://github.com/querygraph/rats/tree/main/crates/layout),
 and [rats-script](https://github.com/querygraph/rats/tree/main/crates/script)
 in `~/src/rats`. Run `make prove` and `make rox` there. To adopt a change,
 pin all three dependencies in [Cargo.toml](Cargo.toml) to the same full Git
-revision, update Cargo.lock and rerun the Lux checks.
+revision, update Cargo.lock and rerun the Lox checks.
 
 Rat treats Git dependencies as unproved. The [Rust tests](tests/rats.rs)
-stage the locked Git tree beside a temporary copy of the Lux proof inputs
+stage the locked Git tree beside a temporary copy of the Lox proof inputs
 and check it against Cargo's checkout before and after each run. The Make
 targets work without a sibling checkout. Running `rat --offline prove --locked`
 directly uses the local `../rats` paths for development.
@@ -232,14 +234,14 @@ semantics remain outside these proofs.
 
 Use Rust with edition 2024 support and the locked Cargo dependencies.
 The tested setup uses FTLC 0.4.24 and LLVM 21. Set `FTLC`, `CLANGXX` and
-`LIBCLANG_PATH` as needed. Unless you set `FTLC`, `make lux-check` and
-`make lux-test` install the pinned compiler at `.tools/ftlc/bin/ftlc` on
+`LIBCLANG_PATH` as needed. Unless you set `FTLC`, `make lox-check` and
+`make lox-test` install the pinned compiler at `.tools/ftlc/bin/ftlc` on
 first use. The CLI and editor build also look there.
 
-On macOS, start the local Docker engine. Lux uses the same pinned Linux
+On macOS, start the local Docker engine. Lox uses the same pinned Linux
 amd64 AnTT image as the editor, starting a fresh container for each proof.
-If the image is missing, set `LUX_ANTT_IMAGE` to the absolute path of
-`vox-antt-linux-amd64.tar.gz` from the extension. Lux verifies the archive
+If the image is missing, set `LOX_ANTT_IMAGE` to the absolute path of
+`vox-antt-linux-amd64.tar.gz` from the extension. Lox verifies the archive
 before loading it, checks the image and both kernel binaries, and sends
 only the proof project. A restart does not require a named container.
 
@@ -247,14 +249,14 @@ On Linux, put `antt` and `antt-core` on PATH or set `ANTT` and `ANTT_CORE`
 to absolute paths. For an existing Linux container, set `ANTT_CONTAINER` and
 use paths inside it. The runner needs a POSIX shell, tar, mktemp and sha256sum.
 
-FTLC compiles the original code. Lux compares FTLC preprocessing before and
+FTLC compiles the original code. Lox compares FTLC preprocessing before and
 after compilation, then reads the typed expressions with libclang. FTLC
-leaves built-in headers as includes. On ARM, Lux removes the unused x86
+leaves built-in headers as includes. On ARM, Lox removes the unused x86
 intrinsics include from the Clang input. This adapter, agreement of the
 two compilers, word semantics and native code generation are trusted.
 
 AnTT checks equations between the extracted code and the specification.
-For AnTT input, Lux re-extracts the generated C++ and checks it against the
+For AnTT input, Lox re-extracts the generated C++ and checks it against the
 original AnTT text. The runner requires both kernels, the selected theorems,
 zero native extensions and no axioms. A successful run establishes those
 model equalities. It cannot establish compiler correctness or the behavior

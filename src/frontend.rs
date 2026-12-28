@@ -5,7 +5,7 @@ use clang::{
     Clang, Entity, EntityKind as K, EvaluationResult as Value, Index, Type, TypeKind, Unsaved,
     diagnostic::Severity,
 };
-use lux::{
+use lox::{
     ir::{Expr, Function},
     layout::word,
     ops::{binary, convert},
@@ -456,9 +456,9 @@ pub fn parse<T>(
         text.to_string()
     };
     let index = Index::new(clang, false, false);
-    let file = Unsaved::new("lux.cpp", &text);
+    let file = Unsaved::new("lox.cpp", &text);
     let tu = index
-        .parser("lux.cpp")
+        .parser("lox.cpp")
         .arguments(&flags)
         .unsaved(&[file])
         .parse()

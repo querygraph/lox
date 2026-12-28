@@ -1,4 +1,4 @@
-//! Lux checks C++23 word functions with AnTT and compiles AnTT back to FTLC.
+//! Lox checks C++23 word functions with AnTT and compiles AnTT back to FTLC.
 mod arena;
 mod assess;
 mod cpp;
@@ -18,7 +18,7 @@ mod vectors;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, ValueEnum};
-use lux::{ir::Function, reverse};
+use lox::{ir::Function, reverse};
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -145,7 +145,7 @@ fn compiler(opt: &Options) -> Result<PathBuf> {
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .map(|p| p.join(name))
         .find(|p| p.is_file())
-        .context("set FTLC to the compiler used by PluPlu or run make lux-check")
+        .context("set FTLC to the compiler used by PluPlu or run make lox-check")
 }
 
 fn artifacts(dir: &Path) -> Result<Value> {
@@ -216,7 +216,7 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
         .context("compiler did not identify itself as FTLC")?;
     let clang = clang::Clang::new().map_err(|s| anyhow::anyhow!("libclang: {s}"))?;
     frontend::check_platform(&ftlc)?;
-    let mut report = json!({"format":"lux-check-1","input":source,"ftlc":version,"flags":frontend::FLAGS,"libclang":clang::get_version(),
+    let mut report = json!({"format":"lox-check-1","input":source,"ftlc":version,"flags":frontend::FLAGS,"libclang":clang::get_version(),
         "compiler_sha256":digest(fs::read(&ftlc)?)});
     let mut units = Vec::new();
     let mut coverage = cpp::Coverage::default();
@@ -336,7 +336,7 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
     } else {
         claims = fs
             .iter()
-            .map(|f| format!("lux.checked_{}", f.name))
+            .map(|f| format!("lox.checked_{}", f.name))
             .collect();
         report["antt_sha256"] = json!(proof::replay(dir, &claims, opt.timeout)?);
         report["kernels"] = json!(["new", "proved"]);
@@ -513,7 +513,7 @@ fn main() -> ExitCode {
                 json!({"status":if refused{"refused"}else{"inconclusive"},"error":format!("{e:#}")})
             );
         } else {
-            eprintln!("lux: {e:#}");
+            eprintln!("lox: {e:#}");
         }
         return ExitCode::from(if refused { 1 } else { 2 });
     }

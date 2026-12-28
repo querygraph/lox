@@ -9,7 +9,7 @@ import {checkEvidence,read} from '../protocol.ts'
 import type {Entry,Raw} from '../protocol.ts'
 
 test('nested dirty headers are captured, watched and compared',async t=>{
-  const d=await fs.mkdtemp(path.join(os.tmpdir(),'lux-test-'))
+  const d=await fs.mkdtemp(path.join(os.tmpdir(),'lox-test-'))
   t.after(()=>fs.rm(d,{recursive:true,force:true}))
   const header=path.join(d,'inc','x.h')
   await fs.mkdir(path.dirname(header))
@@ -30,7 +30,7 @@ test('an asserted green result without a replay is not accepted',async()=>{
 })
 test('unknown is visible next to an open contract',()=>{
   const functions=[{id:'f',verdict:'open',line:2,asked:[],given:[],message:'No rule'},{id:'g',verdict:'unknown',line:4,asked:[],given:[],message:'Unknown body'}]
-  const raw:Raw={folder:'',reused:false,report:{format:'lux-assessment-1',status:'refused',file:'a.cpp',source:'',inputs:{},compiler:'',ftlc:'',libclang:'',verdicts:null,
+  const raw:Raw={folder:'',reused:false,report:{format:'lox-assessment-1',status:'refused',file:'a.cpp',source:'',inputs:{},compiler:'',ftlc:'',libclang:'',verdicts:null,
     functions:functions.map((row,i)=>({...row,verdict:i?'unknown':'open',signature:'unsigned (unsigned)'}))}}
   const out=read(raw,{directory:'',file:'a.cpp',dirty:false,files:{},watched:new Set()},'f')
   assert.equal(out.problems.length,2)
@@ -41,7 +41,7 @@ test('the manifest offers the shared verification and review commands',async()=>
   const names=data.contributes.commands.map((item:{command:string})=>item.command)
   assert.equal(names.length,new Set(names).size)
   for(const name of ['checkSetup','openExample','verifyFunction','selectFunction','showResults','showOutput','approveRule','forgetRule','exportApprovals','cancel','verifyFile','reviewCurrent','compareReports','checkReplay','reviewReport','reviewRelease','verifyRattle','openProof','reviewRule','copyReview','openTypeSecPolicy','runTypeSecDemo','runTypeSecExample','verifyProject','testProject','showCoverage','replayProof','saveReport']){
-    assert.ok(names.includes('lux.'+name),name)
+    assert.ok(names.includes('lox.'+name),name)
   }
   assert.equal(data.capabilities.untrustedWorkspaces.supported,false)
 })

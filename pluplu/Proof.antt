@@ -1,7 +1,7 @@
-from lux.Word use Bit, off, on, W2, W4, W8, W16, W32, Same, same,
+from lox.Word use Bit, off, on, W2, W4, W8, W16, W32, Same, same,
   zero2, zero4, zero8, zero16, zero32, or1, or2, or4, or8, or16, or32, lt32, choose
-from lux.Word use add32, lit32_1
-use lux.Goals
+from lox.Word use add32, lit32_1
+use lox.Goals
 
 -- OR with zero on the right reduces directly. On the left, split
 -- the bit once, then lift its path through the product of each size.

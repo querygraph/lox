@@ -1,7 +1,7 @@
 //! Build a closed AnTT project, then require both kernels to report the
 //! exact selected claims, with no axioms or native extensions.
 use anyhow::{Context, Result, bail, ensure};
-use lux::{
+use lox::{
     ir::{Function, ty},
     reverse, script, word,
 };
@@ -19,7 +19,7 @@ use wait_timeout::ChildExt;
 pub fn project(dir: &Path, fs: &[Function], spec: Option<&str>, proof: Option<&str>) -> Result<()> {
     let root = dir.join("src");
     fs::create_dir(&root)?;
-    fs::write(dir.join("antt-project.json"), "{\"name\":\"lux\"}\n")?;
+    fs::write(dir.join("antt-project.json"), "{\"name\":\"lox\"}\n")?;
     let mut library = word::library();
     // Numerals are abbreviations for the same explicit little-endian bit
     // trees as in Code. No arithmetic or literal oracle enters the kernel.
@@ -53,7 +53,7 @@ pub fn project(dir: &Path, fs: &[Function], spec: Option<&str>, proof: Option<&s
             .into_iter()
             .collect::<Vec<_>>()
             .join(", ");
-        let mut goals = format!("use lux.Code\nuse lux.Spec\nfrom lux.Word use Same, {types}\n");
+        let mut goals = format!("use lox.Code\nuse lox.Spec\nfrom lox.Word use Same, {types}\n");
         let authored = Regex::new(r"(?m)^pub proof_(\w+)\s*:")?
             .captures_iter(proof.unwrap_or(""))
             .map(|c| c[1].to_owned())
@@ -100,19 +100,19 @@ echo "$binaries"
 run() {
     "$@" || {
         status=$?
-        if [ "$status" = 1 ]; then echo "Lux: AnTT refused"; fi
+        if [ "$status" = 1 ]; then echo "Lox: AnTT refused"; fi
         exit "$status"
     }
 }
 run "$antt" check -j 2 src
-echo "----- Lux replay -----"
+echo "----- Lox replay -----"
 run "$core" --kernel both -j 2 "$@" cache
 test "$binaries" = "$(sha256sum "$antt" "$core")"
 "#;
 
 pub fn evidence(log: &str, claims: &[String]) -> Result<Vec<String>> {
     let (prefix, kernel) = log
-        .split_once("\n----- Lux replay -----\n")
+        .split_once("\n----- Lox replay -----\n")
         .context("missing kernel replay")?;
     let hash = Regex::new(r"^([a-f0-9]{64})  .+$")?;
     let hashes = prefix
@@ -157,21 +157,21 @@ pub fn evidence(log: &str, claims: &[String]) -> Result<Vec<String>> {
                 ),
         "incomplete AnTT kernel replay"
     );
-    let signature = Regex::new(r#"^"(lux\.checked_\w+)" : "lux\.Goals\.Goal_(\w+)"$"#)?;
+    let signature = Regex::new(r#"^"(lox\.checked_\w+)" : "lox\.Goals\.Goal_(\w+)"$"#)?;
     let trusted = Regex::new(
         r"^-- it rests on [0-9]+ other items?; items that took an answer from native code: 0; axioms: none$",
     )?;
     let mut reported = 0;
     let mut shown = BTreeSet::new();
     while let Some(line) = lines.next() {
-        if line.starts_with("\"lux.checked_") {
+        if line.starts_with("\"lox.checked_") {
             reported += 1;
             let (_, [claim, goal]) = signature
                 .captures(line)
                 .context("invalid theorem signature")?
                 .extract();
             ensure!(
-                claim.strip_prefix("lux.checked_") == Some(goal),
+                claim.strip_prefix("lox.checked_") == Some(goal),
                 "wrong theorem goal"
             );
             let trust = lines.next().context("missing theorem trust report")?;
@@ -185,7 +185,7 @@ pub fn evidence(log: &str, claims: &[String]) -> Result<Vec<String>> {
                     .any(|prefix| line.starts_with(prefix))
                     && !line.contains("not checked:")
                     && !line.contains("axioms:")
-                    && !matches!(line, "----- Lux replay -----" | "passed" | "failed"),
+                    && !matches!(line, "----- Lox replay -----" | "passed" | "failed"),
                 "unexpected kernel report"
             );
         }
@@ -199,7 +199,7 @@ pub fn evidence(log: &str, claims: &[String]) -> Result<Vec<String>> {
 }
 
 pub fn replay(dir: &Path, claims: &[String], timeout: u64) -> Result<Vec<String>> {
-    let archive = env::var_os("LUX_ANTT_IMAGE");
+    let archive = env::var_os("LOX_ANTT_IMAGE");
     let container = env::var("ANTT_CONTAINER").ok();
     let docker = container.as_deref().filter(|s| !s.is_empty());
     // A named, long-lived container can disappear when Docker restarts.
@@ -237,7 +237,7 @@ pub fn replay(dir: &Path, claims: &[String], timeout: u64) -> Result<Vec<String>
     cmd.args([
         "-c",
         RUN,
-        "lux",
+        "lox",
         &tool("ANTT", "antt")?,
         &tool("ANTT_CORE", "antt-core")?,
     ]);
@@ -265,7 +265,7 @@ pub fn replay(dir: &Path, claims: &[String], timeout: u64) -> Result<Vec<String>
     file.rewind()?;
     let log = std::io::read_to_string(file)?;
     fs::write(dir.join("kernels.log"), &log)?;
-    if status.code() == Some(1) && log.ends_with("Lux: AnTT refused\n") {
+    if status.code() == Some(1) && log.ends_with("Lox: AnTT refused\n") {
         return Err(Refused(log).into());
     }
     ensure!(status.success(), "AnTT replay failed\n{log}");

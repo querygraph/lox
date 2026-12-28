@@ -1,5 +1,5 @@
-from lux.Word use W32, W64, zero4, zero8, zero16, zero32, and32, nz32, lt32, choose, shr32_1
-from lux.Word use Bit, eq32, or1, add32, add64, sub32, mul32, mul64, wide, shr32_4, shr64_32,
+from lox.Word use W32, W64, zero4, zero8, zero16, zero32, and32, nz32, lt32, choose, shr32_1
+from lox.Word use Bit, eq32, or1, add32, add64, sub32, mul32, mul64, wide, shr32_4, shr64_32,
   lit32_1, lit32_3, lit32_4, lit32_5, lit32_8, lit32_9, lit32_a, lit32_b,
   lit64_8, lit64_100, lit64_9e3779b97f4a7c15, lit64_d1b54a32d192ed03
 

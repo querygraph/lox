@@ -10,13 +10,13 @@ import type {Outline, Raw, Report} from './protocol.ts'
 
 export function absolute(value: unknown, fallback: string) {
   if (!value) return fallback
-  if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error('Choose an absolute path in Lux settings.')
+  if (typeof value !== 'string' || !path.isAbsolute(value)) throw Error('Choose an absolute path in Lox settings.')
   return value
 }
 
 function tools(options: Options) {
   const bin = path.join(options.extension,'bin')
-  const command = absolute(options.executable,path.join(bin,'lux'))
+  const command = absolute(options.executable,path.join(bin,'lox'))
   const env: NodeJS.ProcessEnv = {...process.env}
   const extras = ['/opt/homebrew/bin','/usr/local/bin',path.join(process.env.HOME || '', '.cargo','bin')]
   env.PATH = [...(env.PATH || '').split(path.delimiter).filter(Boolean), ...extras].join(path.delimiter)
@@ -25,10 +25,10 @@ function tools(options: Options) {
   if (options.libclang) env.LIBCLANG_PATH=absolute(options.libclang,'')
   if (typeof options.anttContainer === 'string' && options.anttContainer) {
     if (!/^[\w][.\w-]*$/.test(options.anttContainer)) throw Error('Expected a Docker container name.')
-    delete env.LUX_ANTT_IMAGE
+    delete env.LOX_ANTT_IMAGE
     env.ANTT_CONTAINER=options.anttContainer
   } else {
-    env.LUX_ANTT_IMAGE=path.join(options.extension,'runtime','vox-antt-linux-amd64.tar.gz')
+    env.LOX_ANTT_IMAGE=path.join(options.extension,'runtime','vox-antt-linux-amd64.tar.gz')
   }
   return {command,env,cwd:options.cwd}
 }
@@ -39,24 +39,24 @@ export async function invoke<T>(options: Options, args: string[], signal: AbortS
   const ended=await run({...tool,args:[...args,'--json','--timeout',String(options.timeout || 120),'--jobs',String(options.jobs || 2)]},input,signal,progress)
   let parsed: {error?:string, status?:string}
   try {parsed=JSON.parse(ended.out)}
-  catch {throw Error((ended.err || ended.out || 'Lux stopped without a report.').slice(0,1800))}
+  catch {throw Error((ended.err || ended.out || 'Lox stopped without a report.').slice(0,1800))}
   if (parsed.error) throw Error(parsed.error.slice(0,2400))
   const expected=args[0]==='status' ? (parsed.status==='proved'?0:1)
     : args[0]==='compare' ? (Number((parsed as {losses?:number}).losses)>0?1:0)
     : parsed.status==='refused' ? 1 : parsed.status==='inconclusive' ? 2 : 0
-  if (ended.status!==expected) throw Error('The process exit and Lux verdict disagree.')
+  if (ended.status!==expected) throw Error('The process exit and Lox verdict disagree.')
   return parsed as T
 }
 
 export async function outline({file,text,options,signal}:{file:string,text:string,options:Options,signal:AbortSignal}) {
   const data=await invoke<Outline>(options,['functions',file,'--stdin'],signal,text)
-  if (data.format!=='lux-functions-1') throw Error('This extension needs a compatible native Lux binary.')
+  if (data.format!=='lox-functions-1') throw Error('This extension needs a compatible native Lox binary.')
   return data
 }
 
 async function key(q: Question) {
   const {command,env}=tools(q.options)
-  const paths=[command,env.FTLC,env.LUX_ANTT_IMAGE,env.CLANGXX,env.LIBCLANG_PATH].filter((s):s is string=>!!s)
+  const paths=[command,env.FTLC,env.LOX_ANTT_IMAGE,env.CLANGXX,env.LIBCLANG_PATH].filter((s):s is string=>!!s)
   const toolsUsed=await Promise.all(paths.map(async p=>{
     const s=await fs.stat(p)
     return [p,s.size,s.mtimeMs,s.ctimeMs,s.ino]
