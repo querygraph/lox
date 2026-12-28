@@ -146,12 +146,30 @@ The live bridge compares FTLC units byte for byte with direct builds, runs
 two generated implementations on 65,536 inputs each, and checks rejection
 of bad masks, shifts, packing, holes, axioms, and changed artifacts.
 
+### Rox editor compatibility
+
+`make lux-test` also exercises the native calls used by the Rox extension.
+`lux functions FILE --stdin --json` returns UTF-8 byte offsets for the
+unsaved buffer. The editor writes that snapshot and its local headers to a
+private directory before calling `lux assess FILE --only NAME --out DIR --json`.
+Keep the `lux-functions-1`, `lux-assessment-1` and nested `verdicts-1`
+formats in sync with the [adapter](editors/vscode/runner.ts).
+
+The [volume example](editors/vscode/example/volume.cpp) checks the full
+cycle. Prove `limit`, change `return 100u;` to `return 99u;`, and verify
+that the counterexample uses input 101. Restore the original and check
+that both kernels prove it again. The combined Rox setup uses a sibling
+FTLC executable. On Intel macOS the Rox runner uses the Linux x64 compiler
+in Docker and restricts includes to quoted local headers.
+
+### Check the pinned Rust sources
+
 Use a prepared Rat 0.3.0 installation with the Rattle revision in
 [rat.lock](rat.lock). For the separate Rox check,
 install Rox at `.tools/rox/bin/rox`, put it on PATH or set `ROX=/path/to/rox`.
 The shared checker validates the source digests, prover, target, functions
-and rules before Lux saves `target/layout.rs.rox.json` and
-`target/flow.rs.rox.json`, plus `target/script.rs.rox.json`.
+and rules before Lux saves `target/layout.rs.rox.json`,
+`target/flow.rs.rox.json` and `target/script.rs.rox.json`.
 
 ### Check the proof list with a Den script
 

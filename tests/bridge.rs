@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 fn lux(dir: &Path, args: &[&str], expected: i32) -> Value {
@@ -25,6 +25,81 @@ fn lux(dir: &Path, args: &[&str], expected: i32) -> Value {
 
 fn ftlc() -> Command {
     Command::new(env::var_os("FTLC").expect("run make lux-test"))
+}
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let file = dir.join("volume.cpp");
+    let good = include_str!("../editors/vscode/example/volume.cpp");
+    let edit = good.replacen("return 100u;", "return 99u;", 1);
+    assert_ne!(edit, good);
+
+    // The outline must describe the unsaved UTF-8 buffer, even if the disk
+    // file has a different function. The adapter sends a snapshot to assess.
+    fs::write(&file, "unsigned stale(unsigned x) { return x; }").unwrap();
+    let buffer = format!("// Δ\n{good}");
+    let mut input = tempfile::tempfile().unwrap();
+    use std::io::{Seek, Write};
+    input.write_all(buffer.as_bytes()).unwrap();
+    input.rewind().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_lux"))
+        .current_dir(dir)
+        .args(["functions", "volume.cpp", "--stdin", "--json"])
+        .stdin(Stdio::from(input))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let outline: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(outline["format"], "lux-functions-1");
+    assert_eq!(outline["proof"], false);
+    let first = &outline["functions"][0];
+    assert_eq!(first["id"], "limit");
+    let [start, end]: [usize; 2] = serde_json::from_value(first["nameBytes"].clone()).unwrap();
+    assert_eq!(&buffer[start..end], "limit");
+    assert_eq!(outline["functions"][1]["id"], "main");
+
+    let check = |text: &str, folder: &str, exit: i32| {
+        fs::write(&file, text).unwrap();
+        let report = lux(
+            dir,
+            &["assess", "volume.cpp", "--only", "limit", "--out", folder],
+            exit,
+        );
+        assert_eq!(report["format"], "lux-assessment-1");
+        assert_eq!(report["verdicts"]["format"], "verdicts-1");
+        assert_eq!(report["functions"].as_array().unwrap().len(), 1);
+        assert_eq!(report["functions"][0]["id"], "limit");
+        assert_eq!(report["source"], report["inputs"]["volume.cpp"]);
+        report
+    };
+    let before = check(&buffer, "before", 0);
+    assert_eq!(before["source"], outline["source"]);
+    let changed = check(&format!("// Δ\n{edit}"), "edited", 1);
+    assert_ne!(changed["source"], before["source"]);
+    let row = &changed["functions"][0];
+    assert_eq!(row["verdict"], "refuted");
+    assert_eq!(row["example"]["inputs"], serde_json::json!([101]));
+    assert_eq!(row["example"]["observed"], 99);
+    assert_eq!(row["example"]["expected"], 100);
+    assert!(row.get("evidence").is_none());
+    let restored = check(&buffer, "restored", 0);
+    assert_eq!(before["verdicts"], restored["verdicts"]);
+    for report in [before, restored] {
+        let row = &report["functions"][0];
+        assert_eq!(row["verdict"], "proved");
+        assert_eq!(
+            row["evidence"]["kernels"],
+            serde_json::json!(["new", "proved"])
+        );
+        assert!(row["evidence"]["sha256"]["kernels.log"].is_string());
+    }
 }
 
 #[test]
