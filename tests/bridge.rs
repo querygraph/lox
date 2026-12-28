@@ -2,21 +2,27 @@
 use serde_json::Value;
 use std::{
     env, fs,
+    io::{Seek, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 fn lux(dir: &Path, args: &[&str], expected: i32) -> Value {
-    let p = Command::new(env!("CARGO_BIN_EXE_lux"))
-        .current_dir(dir)
-        .args(args)
-        .arg("--json")
-        .output()
-        .unwrap();
+    json_output(
+        Command::new(env!("CARGO_BIN_EXE_lux"))
+            .current_dir(dir)
+            .args(args)
+            .arg("--json"),
+        expected,
+    )
+}
+
+fn json_output(cmd: &mut Command, expected: i32) -> Value {
+    let p = cmd.output().unwrap();
     assert_eq!(
         p.status.code(),
         Some(expected),
-        "{args:?}\n{}{}",
+        "{cmd:?}\n{}{}",
         String::from_utf8_lossy(&p.stdout),
         String::from_utf8_lossy(&p.stderr)
     );
@@ -42,7 +48,6 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
     fs::write(&file, "unsigned stale(unsigned x) { return x; }").unwrap();
     let buffer = format!("// Δ\n{good}");
     let mut input = tempfile::tempfile().unwrap();
-    use std::io::{Seek, Write};
     input.write_all(buffer.as_bytes()).unwrap();
     input.rewind().unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_lux"))
@@ -91,6 +96,9 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
     assert!(row.get("evidence").is_none());
     let restored = check(&buffer, "restored", 0);
     assert_eq!(before["verdicts"], restored["verdicts"]);
+    if let Some(rox) = env::var_os("LUX_TEST_ROX") {
+        check_rox_reports(dir, Path::new(&rox));
+    }
     for report in [before, restored] {
         let row = &report["functions"][0];
         assert_eq!(row["verdict"], "proved");
@@ -99,6 +107,44 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
             serde_json::json!(["new", "proved"])
         );
         assert!(row["evidence"]["sha256"]["kernels.log"].is_string());
+    }
+}
+
+fn check_rox_reports(dir: &Path, rox: &Path) {
+    for state in ["before", "edited", "restored"] {
+        let folder = dir.join(state);
+        let report: Value =
+            serde_json::from_slice(&fs::read(folder.join("report.json")).unwrap()).unwrap();
+        fs::write(
+            folder.join("verdicts.json"),
+            serde_json::to_vec(&report["verdicts"]).unwrap(),
+        )
+        .unwrap();
+    }
+    for name in ["report.json", "verdicts.json"] {
+        let input = |state: &str| dir.join(state).join(name);
+        let work = json_output(Command::new(rox).arg("work").arg(input("edited")), 0);
+        assert_eq!(work["format"], "rox-work-1");
+        assert_eq!(work["tool"], "lux");
+        assert_eq!(work["items"][0]["function"], "limit");
+        assert_eq!(work["items"][0]["verdict"], "refuted");
+        if name == "report.json" {
+            assert_eq!(work["scope"]["format"], "lux-assessment-1");
+        }
+        for (state, exit, lost) in [("edited", 1, 2), ("restored", 0, 0)] {
+            let result = json_output(
+                Command::new(rox)
+                    .arg("compare")
+                    .arg(input("before"))
+                    .arg(input(state)),
+                exit,
+            );
+            assert_eq!(result["format"], "rox-compare-1");
+            assert_eq!(result["tool"], "lux");
+            assert_eq!(result["passed"], exit == 0);
+            // Rox counts both the function verdict and its one result rule.
+            assert_eq!(result["lost"], lost);
+        }
     }
 }
 

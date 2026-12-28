@@ -199,17 +199,18 @@ pub fn evidence(log: &str, claims: &[String]) -> Result<Vec<String>> {
 }
 
 pub fn replay(dir: &Path, claims: &[String], timeout: u64) -> Result<Vec<String>> {
-    let portable = env::var_os("LUX_ANTT_IMAGE");
-    let container = env::var("ANTT_CONTAINER").ok().or_else(|| {
-        if env::var_os("ANTT").is_some() || cfg!(target_os = "linux") {
-            None
-        } else {
-            Some("vox-antt-61008ed2".into())
-        }
-    });
+    let archive = env::var_os("LUX_ANTT_IMAGE");
+    let container = env::var("ANTT_CONTAINER").ok();
     let docker = container.as_deref().filter(|s| !s.is_empty());
+    // A named, long-lived container can disappear when Docker restarts.
+    // Use the same pinned, one-shot image as the editor on macOS.
+    let portable = archive.is_some()
+        || (cfg!(target_os = "macos")
+            && container.is_none()
+            && env::var_os("ANTT").is_none()
+            && env::var_os("ANTT_CORE").is_none());
     let tool = |key: &str, name: &str| -> Result<String> {
-        if portable.is_some() {
+        if portable {
             return Ok(format!("/antt/bin/{name}"));
         }
         if let Ok(s) = env::var(key) {
@@ -224,8 +225,8 @@ pub fn replay(dir: &Path, claims: &[String], timeout: u64) -> Result<Vec<String>
             .with_context(|| format!("set {key} or ANTT_CONTAINER"))?;
         Ok(path.canonicalize()?.display().to_string())
     };
-    let mut cmd = if let Some(path) = &portable {
-        crate::portable::launch(Path::new(path))?
+    let mut cmd = if portable {
+        crate::portable::launch(archive.as_deref().map(Path::new))?
     } else if let Some(c) = docker {
         let mut cmd = Command::new("docker");
         cmd.args(["exec", "-i", c, "sh"]);
@@ -269,7 +270,7 @@ pub fn replay(dir: &Path, claims: &[String], timeout: u64) -> Result<Vec<String>
     }
     ensure!(status.success(), "AnTT replay failed\n{log}");
     let hashes = evidence(&log, claims)?;
-    if portable.is_some() {
+    if portable {
         ensure!(
             hashes == crate::portable::TOOLS,
             "portable kernel hashes changed"

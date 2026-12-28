@@ -39,11 +39,14 @@ fn docker(host: &str) -> Command {
     cmd
 }
 
-pub fn launch(archive: &Path) -> Result<Command> {
+pub fn launch(archive: Option<&Path>) -> Result<Command> {
     let host = local()?;
     let inspect = || docker(&host).args(["image", "inspect", TAG]).output();
     let mut state = inspect()?;
     if !state.status.success() {
+        let archive = archive.context(
+            "portable AnTT image unavailable. Set LUX_ANTT_IMAGE to vox-antt-linux-amd64.tar.gz",
+        )?;
         let bytes = fs::read(archive).context("opening the portable AnTT image")?;
         ensure!(digest(bytes) == ARCHIVE, "unexpected AnTT archive hash");
         crate::frontend::output(

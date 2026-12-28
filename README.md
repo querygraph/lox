@@ -137,6 +137,7 @@ the replay. The parser stays in Lux.
 | Command | What it checks |
 | --- | --- |
 | `make lux-test` | Rust tests and live C++ checks with FTLC and both AnTT kernels |
+| `make lux-interop` | Edit and repair a real C++ rule, then run Rox work and compare on native and portable reports |
 | `make lux-prove` | The Lux library and its three Rats dependencies together, then the shared native tests, direct contracts and three deliberate faults |
 | `make lux-rox` | Safety, absence of panics, termination and every `//@` rule in all three Rats crates |
 | `make lux-rattle` | Everything in `lux-prove` plus the shared compatibility probes, recorded in `target/rattle.json` |
@@ -154,6 +155,11 @@ unsaved buffer. The editor writes that snapshot and its local headers to a
 private directory before calling `lux assess FILE --only NAME --out DIR --json`.
 Keep the `lux-functions-1`, `lux-assessment-1` and nested `verdicts-1`
 formats in sync with the [adapter](editors/vscode/runner.ts).
+
+Run `make lux-interop ROX=/path/to/rox` with the CLI bundled in the combined
+Rox extension. It must read the full `lux-assessment-1` report as well as
+its portable verdicts. For each format the test requires Rox to report
+the lost function and rule, then no losses after repair.
 
 The [volume example](editors/vscode/example/volume.cpp) checks the full
 cycle. Prove `limit`, change `return 100u;` to `return 99u;`, and verify
@@ -222,12 +228,16 @@ The tested setup uses FTLC 0.4.24 and LLVM 21. Set `FTLC`, `CLANGXX` and
 `make lux-test` install the pinned compiler at `.tools/ftlc/bin/ftlc` on
 first use. The CLI and editor build also look there.
 
+On macOS, start the local Docker engine. Lux uses the same pinned Linux
+amd64 AnTT image as the editor, starting a fresh container for each proof.
+If the image is missing, set `LUX_ANTT_IMAGE` to the absolute path of
+`vox-antt-linux-amd64.tar.gz` from the extension. Lux verifies the archive
+before loading it, checks the image and both kernel binaries, and sends
+only the proof project. A restart does not require a named container.
+
 On Linux, put `antt` and `antt-core` on PATH or set `ANTT` and `ANTT_CORE`
 to absolute paths. For an existing Linux container, set `ANTT_CONTAINER` and
-use paths inside it. On macOS the default is the running Vox container
-`vox-antt-61008ed2` with binaries in `/home/vox/tools`. Lux does not start
-a container. It sends only the proof project and uses a fresh cache.
-The runner needs a POSIX shell, tar, mktemp and sha256sum.
+use paths inside it. The runner needs a POSIX shell, tar, mktemp and sha256sum.
 
 FTLC compiles the original code. Lux compares FTLC preprocessing before and
 after compilation, then reads the typed expressions with libclang. FTLC
