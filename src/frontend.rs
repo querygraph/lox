@@ -44,7 +44,9 @@ pub fn compile(ftlc: &Path, path: &Path, obj: &Path, generated: bool) -> Result<
             cmd.arg(path);
         }
         if mode == "-c" {
-            cmd.arg("-o").arg(obj);
+            // The Intel Rox runner writes the object on the host. Resolve
+            // relative --out paths here, before the object exists.
+            cmd.arg("-o").arg(std::path::absolute(obj)?);
         }
         output(&mut cmd)
     };

@@ -72,6 +72,7 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
 
     let check = |text: &str, folder: &str, exit: i32| {
         fs::write(&file, text).unwrap();
+        // Keep --out relative. The Intel FTLC runner requires an absolute -o.
         let report = lux(
             dir,
             &["assess", "volume.cpp", "--only", "limit", "--out", folder],
