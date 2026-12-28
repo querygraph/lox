@@ -3,9 +3,10 @@
 #![forbid(unsafe_code)]
 
 pub mod evaluate;
-pub mod flow;
 pub mod ir;
-pub mod layout;
 pub mod ops;
 pub mod reverse;
 pub mod word;
+
+pub use rats_flow as flow;
+pub use rats_layout as layout;

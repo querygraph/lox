@@ -4,3 +4,5 @@ version = "0.1.0"
 root = "src/lib.rs"
 
 [dependencies]
+rats_flow = { path = "../rats/crates/flow" }
+rats_layout = { path = "../rats/crates/layout" }

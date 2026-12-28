@@ -116,52 +116,72 @@ ordinary AnTT and is never compiled into the native unit.
 
 ## Rust and Rattle
 
-Cargo and [Rat](rat.toml) use the same [library root](src/lib.rs). Write
-compiler logic in ordinary, safe Rust with no external dependencies. Keep
-libclang, files, process execution, and JSON reports in the CLI. The library
-includes the word representation, operator lowering, evaluation, AnTT and
-C++ generation, shift layout, and control-flow analysis.
+Cargo and [Rat](rat.toml) use the same [Lux library root](src/lib.rs).
+Keep compiler logic in safe Rust. Put reusable functions, contracts and
+counterexamples in [Rats](https://github.com/querygraph/rats), shared
+with Box. Lux re-exports the two crates as `lux::layout` and `lux::flow`.
+The word representation, lowering, evaluation and code generators live in Lux.
 
 | Command | What it checks |
 | --- | --- |
 | `make lux-test` | Rust tests and live C++ checks with FTLC and both AnTT kernels |
-| `make lux-prove` | The complete library with `rat --offline prove --locked`, then the contracts and two deliberate faults |
-| `make lux-rox` | Safety, absence of panics, termination, and each `//@` rule in the two self-contained modules below |
-| `make lux-rattle` | Everything in `lux-prove` plus separate compatibility probes, recorded in `target/rattle.json` |
+| `make lux-prove` | The Lux library and its two Rats dependencies together, then the shared native tests, direct contracts and three deliberate faults |
+| `make lux-rox` | Safety, absence of panics, termination and every `//@` rule in both Rats crates |
+| `make lux-rattle` | Everything in `lux-prove` plus the shared compatibility probes, recorded in `target/rattle.json` |
+| `make lux-den` | The three package proofs and a standalone Rats script fetched from a signed Den |
 
 The live bridge compares FTLC units byte for byte with direct builds, runs
 two generated implementations on 65,536 inputs each, and checks rejection
 of bad masks, shifts, packing, holes, axioms, and changed artifacts.
 
-The proof targets use a prepared Rat 0.2.0 installation with the Rattle
-revision in [rat.lock](rat.lock). For the separate Rox check, install Rox at
-`.tools/rox/bin/rox`, put it on PATH or set `ROX=/path/to/rox`.
-The [test harness](tests/rattle.rs) checks
-the exact source digest, prover, target, functions, and rules before saving
-`target/layout.rs.rox.json` and `target/flow.rs.rox.json`.
+Use a prepared Rat 0.3.0 installation with the Rattle revision in
+[rat.lock](rat.lock). For the separate Rox check,
+install Rox at `.tools/rox/bin/rox`, put it on PATH or set `ROX=/path/to/rox`.
+The shared checker validates the source digests, prover, target, functions
+and rules before Lux saves `target/layout.rs.rox.json` and
+`target/flow.rs.rox.json`.
 
-### Writing a checked function
+### Check the proof list with a Den script
 
-Use an explicit result for invalid inputs. For example,
-[`source_bit`](src/layout.rs) returns the width when a shift would read
-outside the word. Write caller-facing rules above the function as
-`//@ ensures` comments. Rox checks a byte-for-byte copy of the production
-module outside the host crate. For direct Rattle contracts, place `//%`
-before `#[total]`, `requires`, and `ensures` lines. The test exposes those
-lines in a temporary Rust-dialect package and leaves the bodies unchanged.
+`make lux-den` needs a Rat build with `rat script` support. With no
+`RAT_DEN` set, the test creates a temporary signed Den. To read an existing
+Den, set `RAT_DEN` to its path or URL and `RAT_DEN_KEY` to its public key.
+The test makes no changes to a configured Den.
 
-* [Layout](src/layout.rs) checks word widths, legal shift counts, bit
-  positions, and whether a shifted block is padding or contiguous input.
-  Changing the left-shift boundary from `<` to `<=` must fail the proof.
-* [Control flow](src/flow.rs) checks which paths reach the next statement,
-  break, continue, or return through sequences, choices, switches, and
-  loops. Treating a skipped statement as reachable must fail the
-  `sequence` proof.
+The client requests `proof_set@0.1.0` with dialect `rats`, compares the
+returned source and digest with the pinned [script](https://github.com/querygraph/rats/blob/main/scripts/proof_set.rs)
+and proves the fetched file before running it in Rat's container.
+The script compares the names requested with the names proved. It must
+accept the complete result and reject the same result with one name removed.
+Retrieving a script alone runs no code from the Den.
 
-The library check covers Rattle's generated obligations. The functional
-contracts cover the eight functions in these two modules. The CLI, native
-dependencies, and correspondence between Rust and C++ semantics remain
-outside those proofs.
+### Working on the shared crates
+
+Edit [rats-layout](https://github.com/querygraph/rats/tree/main/crates/layout)
+and [rats-flow](https://github.com/querygraph/rats/tree/main/crates/flow)
+in `~/src/rats`. Run `make prove` and `make rox` there. To adopt a change,
+pin both dependencies in [Cargo.toml](Cargo.toml) to the same full Git
+revision, update Cargo.lock and rerun the Lux checks.
+
+Rat treats Git dependencies as unproved. The [Rust tests](tests/rats.rs)
+stage the locked Git tree beside a temporary copy of the Lux proof inputs
+and check it against Cargo's checkout before and after each run. The Make
+targets work without a sibling checkout. Running `rat --offline prove --locked`
+directly uses the local `../rats` paths for development.
+
+Use explicit results for invalid inputs. For example,
+`layout::source_bit(width, count, out, left)` returns the width for padding.
+Write caller-facing rules as `//@ ensures` comments. For direct Rattle
+contracts, place `//%` before `#[total]`, `requires` and `ensures` lines.
+The Rats tests expose those lines in a temporary Rust-dialect package
+and check that the function bodies stay unchanged. The tests require the
+specific proof failures for a wrong left-shift boundary, a skipped statement
+that affects control flow and a checker that accepts missing evidence.
+
+The library proof checks Rattle's generated obligations. The functional
+contracts cover the nine shared functions. The host CLI, libclang, files,
+subprocesses, report handling and correspondence between Rust and C++
+semantics remain outside these proofs.
 
 ## Tools and trust
 

@@ -4,8 +4,9 @@ FTLC ?= $(PINNED_FTLC)
 ROX ?= $(firstword $(wildcard .tools/rox/bin/rox) rox)
 LUX_ROOT = $(abspath $(patsubst ~/%,$(HOME)/%,$(PLUPLU)))
 LUX_FTLC = $(if $(findstring /,$(FTLC)),$(abspath $(FTLC)),$(FTLC))
+LUX_ROX = $(if $(findstring /,$(ROX)),$(abspath $(ROX)),$(ROX))
 
-.PHONY: lux lux-check lux-test lux-prove lux-rattle lux-rox
+.PHONY: lux lux-check lux-test lux-prove lux-rattle lux-rox lux-den
 
 lux:
 	cargo build --locked
@@ -22,11 +23,13 @@ lux-test: $(filter $(PINNED_FTLC),$(FTLC))
 	FTLC="$(LUX_FTLC)" PLUPLU="$(LUX_ROOT)" cargo test --locked --test bridge -- --ignored --test-threads=1
 
 lux-prove:
-	rat --offline prove --locked
-	cargo test --locked --test rattle -- --ignored --nocapture contracts
+	cargo test --locked --test rats -- --ignored --nocapture prove
 
 lux-rattle: lux-prove
-	cargo test --locked --test rattle -- --ignored --nocapture compatibility
+	cargo test --locked --test rats -- --ignored --nocapture compatibility
 
 lux-rox:
-	ROX="$(ROX)" cargo test --locked --test rattle -- --ignored --nocapture rox_totals
+	ROX="$(LUX_ROX)" cargo test --locked --test rats -- --ignored --nocapture rox
+
+lux-den:
+	cargo test --locked --test rats -- --ignored --nocapture den_script
