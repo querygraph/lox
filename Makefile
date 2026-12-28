@@ -1,10 +1,11 @@
 PLUPLU ?= ../pluplu
 PINNED_FTLC := .tools/ftlc/bin/ftlc
 FTLC ?= $(PINNED_FTLC)
+ROX ?= $(firstword $(wildcard .tools/rox/bin/rox) rox)
 LUX_ROOT = $(abspath $(patsubst ~/%,$(HOME)/%,$(PLUPLU)))
 LUX_FTLC = $(if $(findstring /,$(FTLC)),$(abspath $(FTLC)),$(FTLC))
 
-.PHONY: lux lux-check lux-test lux-rattle
+.PHONY: lux lux-check lux-test lux-prove lux-rattle lux-rox
 
 lux:
 	cargo build --locked
@@ -17,8 +18,15 @@ lux-check: lux $(filter $(PINNED_FTLC),$(FTLC))
 	FTLC="$(LUX_FTLC)" target/debug/lux check "$(LUX_ROOT)"
 
 lux-test: $(filter $(PINNED_FTLC),$(FTLC))
-	cargo test --locked --bin lux
+	cargo test --locked --lib --bin lux
 	FTLC="$(LUX_FTLC)" PLUPLU="$(LUX_ROOT)" cargo test --locked --test bridge -- --ignored --test-threads=1
 
-lux-rattle:
-	cargo test --locked --test rattle -- --ignored --nocapture
+lux-prove:
+	rat --offline prove --locked
+	cargo test --locked --test rattle -- --ignored --nocapture contracts
+
+lux-rattle: lux-prove
+	cargo test --locked --test rattle -- --ignored --nocapture compatibility
+
+lux-rox:
+	ROX="$(ROX)" cargo test --locked --test rattle -- --ignored --nocapture rox_totals

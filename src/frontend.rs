@@ -1,14 +1,14 @@
 //! FTLC compiles the original translation unit. Its -E output determines
 //! which target branches and user macros Clang sees during typed extraction.
-use crate::{
-    ir::{Expr, Function},
-    layout::word,
-    ops::{binary, convert},
-};
 use anyhow::{Context, Result, bail, ensure};
 use clang::{
     Clang, Entity, EntityKind as K, EvaluationResult as Value, Index, Type, TypeKind, Unsaved,
     diagnostic::Severity,
+};
+use lux::{
+    ir::{Expr, Function},
+    layout::word,
+    ops::{binary, convert},
 };
 use std::{env, fs, path::Path, process::Command};
 

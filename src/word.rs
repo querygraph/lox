@@ -1,5 +1,5 @@
 use crate::ir::{Expr, Function, Term, mask, ty};
-use crate::layout::source_bit;
+use crate::layout::shift_block;
 use std::collections::BTreeSet;
 
 fn fill(n: u8, ones: bool) -> String {
@@ -14,17 +14,16 @@ fn fill(n: u8, ones: bool) -> String {
 // Collapse a whole aligned span into a projection. For logical shifts
 // padding is confined to one end, so two padded endpoints imply all zero.
 fn block(width: u8, count: u8, left: bool, start: u8, size: u8) -> String {
-    let a = source_bit(width, count, start, left);
-    let b = source_bit(width, count, start + size - 1, left);
-    if a == width && b == width {
+    let span = shift_block(width, count, left, start, size);
+    if span.zero {
         return fill(size, false);
     }
-    if a != width && b != width && a & (size - 1) == 0 {
+    if span.full && span.first & (size - 1) == 0 {
         let mut path = String::from("x");
         let mut k = width;
         while k > size {
             k /= 2;
-            path.push_str(if a & k == 0 { ".0" } else { ".1" });
+            path.push_str(if span.first & k == 0 { ".0" } else { ".1" });
         }
         return path;
     }

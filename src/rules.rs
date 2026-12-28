@@ -1,13 +1,13 @@
 //! Explicit result contracts are compiled independently from the body.
 //! Only a pure expression tree enters the logic. Source text in a comment
 //! can never introduce another declaration or an AnTT proof.
-use crate::{
-    frontend,
+use crate::frontend;
+use anyhow::{Context, Result, bail, ensure};
+use clang::Clang;
+use lux::{
     ir::{Expr, Function, Term},
     word,
 };
-use anyhow::{Context, Result, bail, ensure};
-use clang::Clang;
 use std::{fs, path::Path};
 
 pub struct Rule {

@@ -1,7 +1,10 @@
-//! Run with cargo test --test rattle -- --ignored --nocapture.
+//! Run with make lux-prove for the core and contracts, make lux-rattle
+//! to include the toolchain compatibility probes.
 //! Each probe is an independent, dependency-free rat package. The compiler
 //! host is never passed off as part of the proved subset.
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
 const PIN: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
@@ -18,7 +21,7 @@ fn prove(label: &str, root: &str, files: &[&str], feature: Option<&str>) -> Valu
     .unwrap();
     fs::write(
         path.join("proofs/Lib.antt"),
-        "pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic\n",
+        include_str!("../proofs/Lib.antt"),
     )
     .unwrap();
     fs::write(path.join("src/lib.rt"), root).unwrap();
@@ -61,7 +64,12 @@ fn prove(label: &str, root: &str, files: &[&str], feature: Option<&str>) -> Valu
     let log = p["log"].as_str().unwrap();
     let verdict = if accepted {
         "accepted"
-    } else if log.contains("has goals that its tactic doesn't prove") {
+    } else if log.contains("has goals that its tactic doesn't prove")
+        // Rat retains only the tail of a long counterexample. The named
+        // obligation and the tactic's diagnosis survive the lost header.
+        || (log.contains("the goal does not follow.")
+            && log.contains("from Rattle.lux_probe.crate.needs use "))
+    {
         "unproved"
     } else if log.contains("error:") && log.contains("src/") {
         "rejected"
@@ -78,7 +86,15 @@ fn prove(label: &str, root: &str, files: &[&str], feature: Option<&str>) -> Valu
 fn contracts(src: &str) -> String {
     let annotated = src
         .lines()
-        .map(|l| l.strip_prefix("//% ").unwrap_or(l))
+        .map(|line| {
+            let Some(rule) = line.strip_prefix("//% ") else {
+                return line;
+            };
+            assert!(
+                rule == "#[total]" || rule.starts_with("ensures ") || rule.starts_with("requires ")
+            );
+            rule
+        })
         .collect::<Vec<_>>()
         .join("\n");
     format!("#![dialect(Rust)]\n{annotated}\n")
@@ -86,26 +102,151 @@ fn contracts(src: &str) -> String {
 
 #[test]
 #[ignore = "requires rat and the pinned Rattle toolchain"]
-fn control_flow() {
+fn control_flow_contracts() {
     let source = contracts(include_str!("../src/flow.rs"));
     let positive = prove("control flow", &source, &[], None);
     assert_eq!(positive["result"], "accepted", "{}", positive["log"]);
-    let wrong = source.replace("a.next && b.next", "a.next || b.next");
+    let wrong = source.replace("next: a.next && b.next", "next: a.next || b.next");
     assert_ne!(wrong, source);
     let negative = prove("skipped return", &wrong, &[], None);
     assert_eq!(negative["result"], "unproved", "{}", negative["log"]);
-    assert!(negative["log"].as_str().unwrap().contains("sequence"));
+    assert!(
+        negative["log"]
+            .as_str()
+            .unwrap()
+            .contains("sequence-returns-clause-next_path-goal")
+    );
+}
+
+// Compare the complete list of free functions and their one-line Rox
+// rules with the source. A successful process alone can omit a rule.
+fn check_rox(file: &str, source: &str, report: &Value) -> Result<()> {
+    let proof = &report["verification"];
+    let digest = format!("{:x}", Sha256::digest(source));
+    ensure!(
+        report["format"] == "rox-check-1" && report["sources"] == json!({(file): digest}),
+        "wrong report or source"
+    );
+    ensure!(
+        report["aside"] == json!([]) && report["refused"] == json!([]),
+        "omitted or refused code"
+    );
+    ensure!(
+        proof["rattle"] == PIN
+            && proof["prover_sha256"]
+                == "61271a2f4dd96f98f664ed7c5f99656b859fc3d1ad75fe636ee6a3796291854f"
+            && proof["ends"] == true
+            && proof["fresh"] == true
+            && proof["selected_file"] == file
+            && report["target"] == "x86_64-unknown-linux-gnu",
+        "unexpected prover or scope"
+    );
+    let mut rows = report["functions"]
+        .as_array()
+        .context("no functions")?
+        .iter();
+    let mut rules = Vec::new();
+    let mut functions = 0;
+    for (i, line) in source.lines().enumerate() {
+        if let Some(rule) = line.strip_prefix("//@ ") {
+            ensure!(
+                rule.starts_with("ensures "),
+                "unexpected rule at line {}",
+                i + 1
+            );
+            rules.push(json!({"line":i+1,"text":rule,"proved":"yes"}));
+        }
+        if let Some(signature) = line.strip_prefix("pub fn ") {
+            let name = signature
+                .split_once('(')
+                .context("missing function name")?
+                .0;
+            let row = rows.next().context("missing function")?;
+            ensure!(
+                row["file"] == file && row["name"] == name && row["line"] == i + 1,
+                "wrong location for {name}"
+            );
+            ensure!(
+                row["safe"] == "yes" && row["panics"] == "never" && row["ends"] == "yes",
+                "incomplete result for {name}"
+            );
+            ensure!(
+                !rules.is_empty() && row["rules"] == json!(rules),
+                "missing or unproved rule for {name}"
+            );
+            rules.clear();
+            functions += 1;
+        }
+    }
+    ensure!(
+        functions > 0 && rows.next().is_none() && rules.is_empty(),
+        "inconsistent function list"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Rox and the pinned Rattle toolchain"]
+fn rox_totals() -> Result<()> {
+    let rox = std::env::var_os("ROX").unwrap_or_else(|| "rox".into());
+    for file in ["layout.rs", "flow.rs"] {
+        // Isolate the exact module from the CLI's Cargo dependencies.
+        let tmp = tempfile::tempdir()?;
+        let original = Path::new("src").join(file);
+        let source = fs::read_to_string(&original)?;
+        let input = tmp.path().join(file);
+        fs::write(&input, &source)?;
+        let output = Command::new(&rox)
+            .args(["check", "--ends", "--fresh", "--json"])
+            .arg(&input)
+            .output()
+            .context("starting Rox, set ROX or put rox on PATH")?;
+        ensure!(
+            output.status.success(),
+            "{file}: {}{}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        ensure!(
+            fs::read_to_string(original)? == source && fs::read_to_string(input)? == source,
+            "source changed during proof"
+        );
+        let mut report: Value = serde_json::from_slice(&output.stdout)?;
+        check_rox(file, &source, &report)?;
+        fs::create_dir_all("target")?;
+        fs::write(format!("target/{file}.rox.json"), &output.stdout)?;
+        println!(
+            "{file}  {} functions, {} rules proved",
+            report["functions"].as_array().unwrap().len(),
+            source.matches("//@ ensures ").count()
+        );
+        assert!(check_rox(file, &format!("{source}\n"), &report).is_err());
+        report["functions"][0]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(check_rox(file, &source, &report).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires rat and the pinned Rattle toolchain"]
+fn layout_contracts() {
+    let contracts = contracts(include_str!("../src/layout.rs"));
+    let wrong = contracts.replace("if out < count", "if out <= count");
+    assert_ne!(wrong, contracts);
+    let positive = prove("layout contracts", &contracts, &[], None);
+    assert_eq!(positive["result"], "accepted", "{}", positive["log"]);
+    let negative = prove("wrong boundary", &wrong, &[], None);
+    assert_eq!(negative["result"], "unproved", "{}", negative["log"]);
+    assert!(negative["log"].as_str().unwrap().contains("source_bit"));
 }
 
 #[test]
 #[ignore = "requires rat and the pinned Rattle toolchain"]
 fn compatibility() {
-    let contracts = contracts(include_str!("../src/layout.rs"));
-    let wrong = contracts.replace("if out < count", "if out <= count");
-    assert_ne!(wrong, contracts);
     let mut rows = vec![
-        prove("layout contracts", &contracts, &[], None),
-        prove("wrong boundary", &wrong, &[], None),
         prove(
             "expression lowering",
             "pub mod ir;\npub mod layout;\npub mod ops;\n",
@@ -154,10 +295,7 @@ fn compatibility() {
         serde_json::to_vec_pretty(&report).unwrap(),
     )
     .unwrap();
-    assert_eq!(rows[0]["result"], "accepted");
-    assert_eq!(rows[1]["result"], "unproved");
-    assert!(rows[1]["log"].as_str().unwrap().contains("source_bit"));
-    for row in &rows[2..6] {
+    for row in &rows[..4] {
         assert_eq!(row["result"], "accepted", "{row}");
     }
 }

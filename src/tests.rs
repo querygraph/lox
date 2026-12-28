@@ -1,7 +1,50 @@
-use super::{
+use super::proof;
+use lux::{
+    flow,
     ir::{Expr, Function, mask},
-    layout, ops, proof, reverse, word,
+    layout, ops, reverse, word,
 };
+
+#[test]
+fn shifted_blocks_match_native_bits() {
+    for width in [32u8, 64] {
+        for count in 0..width {
+            for left in [false, true] {
+                // Shifting a word of ones marks every non-padding bit.
+                let ones = mask(width);
+                let live = if left { ones << count } else { ones >> count };
+                for start in 0..width {
+                    for size in 1..=width - start {
+                        let span = layout::shift_block(width, count, left, start, size);
+                        let bits = (live >> start) & mask(size);
+                        assert_eq!(span.zero, bits == 0);
+                        assert_eq!(span.full, bits == mask(size));
+                        if span.full {
+                            assert!(span.first + size <= width);
+                            assert_eq!(
+                                span.first,
+                                if left { start - count } else { start + count }
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn only_reachable_transfers_leave_a_block() {
+    use flow::{BREAK, CONTINUE, PASS, RET, STOP, choice, loop_exit, sequence, switch_exit};
+    assert_eq!(sequence(RET, PASS), RET);
+    assert_eq!(sequence(STOP, RET), STOP);
+    let paths = choice(BREAK, CONTINUE);
+    assert_eq!(switch_exit(paths), choice(PASS, CONTINUE));
+    assert_eq!(loop_exit(paths, false, false), PASS);
+    assert_eq!(loop_exit(CONTINUE, false, false), STOP);
+    assert_eq!(loop_exit(CONTINUE, false, true), PASS);
+    assert_eq!(loop_exit(RET, true, false), choice(PASS, RET));
+}
 
 #[test]
 fn every_shift_on_every_one_hot_word() {

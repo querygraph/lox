@@ -1,10 +1,10 @@
 //! Build a closed AnTT project, then require both kernels to report the
 //! exact selected claims, with no axioms or native extensions.
-use crate::{
-    ir::{Function, ty},
-    word,
-};
 use anyhow::{Context, Result, bail, ensure};
+use lux::{
+    ir::{Function, ty},
+    reverse, word,
+};
 use regex::Regex;
 use std::{
     collections::BTreeSet,
@@ -28,7 +28,7 @@ pub fn project(dir: &Path, fs: &[Function], spec: Option<&str>, proof: Option<&s
         .map(|m| m.as_str())
         .collect::<BTreeSet<_>>()
     {
-        let value = crate::reverse::numeral(name).context("out of range AnTT numeral")?;
+        let value = reverse::numeral(name).context("out of range AnTT numeral")?;
         library.push_str(&format!(
             "\nabbrev pub {name} : W{}\n{name} = {}\n",
             value.bits,

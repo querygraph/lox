@@ -116,38 +116,52 @@ ordinary AnTT and is never compiled into the native unit.
 
 ## Rust and Rattle
 
-```sh
-make lux-test
-make lux-rattle
-```
+Cargo and [Rat](rat.toml) use the same [library root](src/lib.rs). Write
+compiler logic in ordinary, safe Rust with no external dependencies. Keep
+libclang, files, process execution, and JSON reports in the CLI. The library
+includes the word representation, operator lowering, evaluation, AnTT and
+C++ generation, shift layout, and control-flow analysis.
 
-The first command runs the Rust unit and live bridge tests. They compare
-FTLC units byte for byte with direct builds, link and run both generated
-implementations on 65,536 inputs each, and demand rejection of bad masks,
-shifts, packing, holes, axioms and changed artifacts.
-
-The second command runs independent packages through `rat --offline prove`
-and writes the [probe results](target/rattle.json). It requires a prepared
-`rat` installation. The tested version is rat 0.2.0 with Rattle revision
-`3237c1496bb7566637d2bacf51c67d8c984d4e56`. The toolchain runs in Docker on
-this Mac. The [test](tests/rattle.rs) checks the reported revision.
-
-| Native Rust subset | Observed Rattle result |
+| Command | What it checks |
 | --- | --- |
-| [Width checks and shift wiring](src/layout.rs) | Proved three total contracts. Changing the left boundary from `<` to `<=` left an unproved goal. |
-| [Expressions](src/ir.rs) and [lowering](src/ops.rs) | Accepted the Rust modules |
-| [AnTT generation](src/word.rs) and [C++ generation](src/reverse.rs) | Accepted both module groups |
-| Ordered maps and sets | Accepted |
-| Filesystem reads and monotonic clock | Refused in a confined function, accepted with explicit I/O permission |
-| `std::process::Command` | Name unavailable in this toolchain |
+| `make lux-test` | Rust tests and live C++ checks with FTLC and both AnTT kernels |
+| `make lux-prove` | The complete library with `rat --offline prove --locked`, then the contracts and two deliberate faults |
+| `make lux-rox` | Safety, absence of panics, termination, and each `//@` rule in the two self-contained modules below |
+| `make lux-rattle` | Everything in `lux-prove` plus separate compatibility probes, recorded in `target/rattle.json` |
 
-The layout test exposes the `//%` contract lines and adds
-`#![dialect(Rust)]` in a temporary package. It uses the same function bodies
-as Cargo. The other module probes copy the Rust sources unchanged. Acceptance
-means the Rattle proof command succeeded for that package and its generated
-obligations. Only the three explicit contracts state functional properties
-of Lux itself. The native host, libclang binding, process execution, proof
-driver and Cargo dependencies remain outside those proofs.
+The live bridge compares FTLC units byte for byte with direct builds, runs
+two generated implementations on 65,536 inputs each, and checks rejection
+of bad masks, shifts, packing, holes, axioms, and changed artifacts.
+
+The proof targets use a prepared Rat 0.2.0 installation with the Rattle
+revision in [rat.lock](rat.lock). For the separate Rox check, install Rox at
+`.tools/rox/bin/rox`, put it on PATH or set `ROX=/path/to/rox`.
+The [test harness](tests/rattle.rs) checks
+the exact source digest, prover, target, functions, and rules before saving
+`target/layout.rs.rox.json` and `target/flow.rs.rox.json`.
+
+### Writing a checked function
+
+Use an explicit result for invalid inputs. For example,
+[`source_bit`](src/layout.rs) returns the width when a shift would read
+outside the word. Write caller-facing rules above the function as
+`//@ ensures` comments. Rox checks a byte-for-byte copy of the production
+module outside the host crate. For direct Rattle contracts, place `//%`
+before `#[total]`, `requires`, and `ensures` lines. The test exposes those
+lines in a temporary Rust-dialect package and leaves the bodies unchanged.
+
+* [Layout](src/layout.rs) checks word widths, legal shift counts, bit
+  positions, and whether a shifted block is padding or contiguous input.
+  Changing the left-shift boundary from `<` to `<=` must fail the proof.
+* [Control flow](src/flow.rs) checks which paths reach the next statement,
+  break, continue, or return through sequences, choices, switches, and
+  loops. Treating a skipped statement as reachable must fail the
+  `sequence` proof.
+
+The library check covers Rattle's generated obligations. The functional
+contracts cover the eight functions in these two modules. The CLI, native
+dependencies, and correspondence between Rust and C++ semantics remain
+outside those proofs.
 
 ## Tools and trust
 

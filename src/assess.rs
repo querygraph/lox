@@ -1,15 +1,15 @@
 //! A separate verdict for every requested definition. The editor checks
 //! source identity again before displaying any of these results.
 use crate::{
-    Action, Options, compiler, digest, evaluate, frontend,
-    ir::Function,
+    Action, Options, compiler, digest, frontend,
     outline::{self, Item},
-    pluplu, proof, reverse,
+    pluplu, proof,
     rules::{self, Rule},
     unit,
 };
 use anyhow::{Context, Result, bail, ensure};
 use clang::Clang;
+use lux::{evaluate, ir::Function, reverse};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
