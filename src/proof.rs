@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use lux::{
     ir::{Function, ty},
-    reverse, word,
+    reverse, script, word,
 };
 use regex::Regex;
 use std::{
@@ -111,44 +111,85 @@ test "$binaries" = "$(sha256sum "$antt" "$core")"
 "#;
 
 pub fn evidence(log: &str, claims: &[String]) -> Result<Vec<String>> {
-    let (_, kernel) = log
-        .rsplit_once("----- Lux replay -----\n")
+    let (prefix, kernel) = log
+        .split_once("\n----- Lux replay -----\n")
         .context("missing kernel replay")?;
-    let kernels = kernel
+    let hash = Regex::new(r"^([a-f0-9]{64})  .+$")?;
+    let hashes = prefix
         .lines()
-        .filter_map(|s| s.strip_prefix("kernel: "))
+        .take(2)
+        .filter_map(|s| hash.captures(s))
+        .map(|c| c[1].to_owned())
         .collect::<Vec<_>>();
-    ensure!(
-        kernels == ["new", "proved"]
-            && kernel.ends_with("\npassed\n")
-            && kernel
-                .matches("not checked: 0 files with statements alone, 0 second files")
-                .count()
-                == 2
-            && kernel.contains(
-                "native extensions enabled: none; items that took an answer from native code: 0"
-            ),
-        "incomplete AnTT kernel replay"
-    );
-    let rx = Regex::new(
-        r#"(?m)^"(lux\.checked_\w+)" : "lux\.Goals\.Goal_(\w+)"\n-- it rests on \d+ other items?; items that took an answer from native code: 0; axioms: none$"#,
+    ensure!(hashes.len() == 2, "missing AnTT executable hashes");
+
+    // Each kernel reports on the same cache. Two clean summaries from the
+    // first kernel cannot stand in for a missing or failed second check.
+    let summary = Regex::new(
+        r#"^"cache": ([1-9][0-9]*) modules? checked; not checked: 0 files with statements alone, 0 second files with the same items(?:; not read: [^;]+)?$"#,
     )?;
-    let mut shown = BTreeSet::new();
-    for c in rx.captures_iter(kernel) {
+    let mut lines = kernel
+        .strip_suffix("\npassed\n")
+        .context("kernel did not pass")?
+        .lines();
+    let mut modules = None;
+    for name in ["kernel: new", "kernel: proved"] {
+        ensure!(lines.next() == Some(name), "expected {name}");
+        let (_, [count]) = summary
+            .captures(lines.next().context("missing kernel summary")?)
+            .context("incomplete AnTT kernel replay")?
+            .extract();
         ensure!(
-            c[1] == format!("lux.checked_{}", &c[2]) && shown.insert(c[1].to_string()),
-            "unexpected or duplicate theorem"
+            *modules.get_or_insert(count) == count,
+            "different kernel module counts"
         );
     }
     ensure!(
-        shown.len() == claims.len() && claims.iter().all(|c| shown.contains(c)),
+        Regex::new(r"^checked: [1-9][0-9]* items?$")?.is_match(lines.next().unwrap_or_default())
+            && lines.next()
+                == Some(
+                    "native extensions enabled: none; items that took an answer from native code: 0"
+                ),
+        "incomplete AnTT kernel replay"
+    );
+    let signature = Regex::new(r#"^"(lux\.checked_\w+)" : "lux\.Goals\.Goal_(\w+)"$"#)?;
+    let trusted = Regex::new(
+        r"^-- it rests on [0-9]+ other items?; items that took an answer from native code: 0; axioms: none$",
+    )?;
+    let mut reported = 0;
+    let mut shown = BTreeSet::new();
+    while let Some(line) = lines.next() {
+        if line.starts_with("\"lux.checked_") {
+            reported += 1;
+            let (_, [claim, goal]) = signature
+                .captures(line)
+                .context("invalid theorem signature")?
+                .extract();
+            ensure!(
+                claim.strip_prefix("lux.checked_") == Some(goal),
+                "wrong theorem goal"
+            );
+            let trust = lines.next().context("missing theorem trust report")?;
+            if trusted.is_match(trust) {
+                shown.insert(claim);
+            }
+        } else {
+            ensure!(
+                !["kernel:", "native extensions", "checked:", "-- it rests on"]
+                    .iter()
+                    .any(|prefix| line.starts_with(prefix))
+                    && !line.contains("not checked:")
+                    && !line.contains("axioms:")
+                    && !matches!(line, "----- Lux replay -----" | "passed" | "failed"),
+                "unexpected kernel report"
+            );
+        }
+    }
+    let expected = claims.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    ensure!(
+        script::complete(claims.len() as u64, reported, shown.len() as u64) && shown == expected,
         "missing proof or unexpected trust report"
     );
-    let hashes = Regex::new(r"(?m)^([a-f0-9]{64})  ")?
-        .captures_iter(log)
-        .map(|c| c[1].to_string())
-        .collect::<Vec<_>>();
-    ensure!(hashes.len() == 2, "missing AnTT executable hashes");
     Ok(hashes)
 }
 

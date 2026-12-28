@@ -6,3 +6,4 @@ root = "src/lib.rs"
 [dependencies]
 rats_flow = { path = "../rats/crates/flow" }
 rats_layout = { path = "../rats/crates/layout" }
+rats_script = { path = "../rats/crates/script" }

@@ -19,7 +19,7 @@ steps in rox/prover.json, follow Rattle
 https://github.com/anthropics/rattle
 Apache License, Version 2.0
 
-The Lux binary uses rats-layout and rats-flow from querygraph/rats,
+The Lux binary uses rats-layout, rats-flow and rats-script from querygraph/rats,
 https://github.com/querygraph/rats, under Apache License 2.0.
 
 The local build includes FTLC 0.4.24 from rysana-os/ftlc and the unmodified

@@ -10,3 +10,4 @@ pub mod word;
 
 pub use rats_flow as flow;
 pub use rats_layout as layout;
+pub use rats_script as script;

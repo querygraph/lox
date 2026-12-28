@@ -52,22 +52,43 @@ fn no_unchecked_equations() {
 
 #[test]
 fn reject_incomplete_evidence() {
+    let modules = "\"cache\": 6 modules checked; not checked: 0 files with statements alone, 0 second files with the same items; not read: 1 other file, the folder \"cache/records\"";
+    let theorem = "\"lux.checked_f\" : \"lux.Goals.Goal_f\"\n-- it rests on 9 other items; items that took an answer from native code: 0; axioms: none";
     let log = format!(
-        "{}  antt\n{}  core\n----- Lux replay -----\n{}",
+        "{}  antt\n{}  core\n----- Lux replay -----\n\
+         kernel: new\n{modules}\nkernel: proved\n{modules}\nchecked: 123 items\n\
+         native extensions enabled: none; items that took an answer from native code: 0\n\n\
+         {theorem}\npassed\n",
         "a".repeat(64),
         "b".repeat(64),
-        concat!(
-            "kernel: new\nnot checked: 0 files with statements alone, 0 second files\n",
-            "kernel: proved\nnot checked: 0 files with statements alone, 0 second files\n",
-            "native extensions enabled: none; items that took an answer from native code: 0\n",
-            "\"lux.checked_f\" : \"lux.Goals.Goal_f\"\n",
-            "-- it rests on 9 other items; items that took an answer from native code: 0; axioms: none\npassed\n"
-        )
     );
     let claims = ["lux.checked_f".to_string()];
     proof::evidence(&log, &claims).unwrap();
+    let extra = theorem.replace("_f", "_g");
+    let both = log.replace("passed", &format!("{extra}\npassed"));
+    let requested = ["lux.checked_g".into(), "lux.checked_f".into()];
+    proof::evidence(&both, &requested).unwrap();
+    assert!(proof::evidence(&both, &claims).is_err());
+    assert!(proof::evidence(&both, &[claims[0].clone(), claims[0].clone()]).is_err());
+    assert!(proof::evidence(&log.replace(theorem, ""), &[]).is_err());
+    // Total counts alone miss a duplicate summary on one side, or a
+    // second theorem with an invalid trust report.
+    for bad in [
+        log.replace(&format!("kernel: proved\n{modules}"), &format!("{modules}\nkernel: proved")),
+        log.replacen("6 modules", "5 modules", 1),
+        log.replace("passed", &format!("{theorem}\npassed")),
+        both.replace(&extra, &extra.replace("axioms: none", "axioms: X")),
+        log.replace("passed", "native extensions enabled: Bad\npassed"),
+        log.replace("passed", "kernel: proved\npassed"),
+        log.replace("passed", "----- Lux replay -----\npassed"),
+        log.replace("passed", "-- it rests on 1 other item; items that took an answer from native code: 0; axioms: none\npassed"),
+    ] {
+        assert!(proof::evidence(&bad, &claims).is_err(), "{bad}");
+    }
     for (before, after) in [
         ("kernel: proved", ""),
+        ("kernel: new", "kernel: proved"),
+        ("not checked: 0", "not checked: 1"),
         ("axioms: none", "axioms: bad"),
         ("Goal_f", "Goal_g"),
         ("passed", "failed"),

@@ -123,16 +123,24 @@ ordinary AnTT and is never compiled into the native unit.
 Cargo and [Rat](rat.toml) use the same [Lux library root](src/lib.rs).
 Keep compiler logic in safe Rust. Put reusable functions, contracts and
 counterexamples in [Rats](https://github.com/querygraph/rats), shared
-with Box. Lux re-exports the two crates as `lux::layout` and `lux::flow`.
+with Box. Lux re-exports `lux::layout`, `lux::flow` and `lux::script`.
 The word representation, lowering, evaluation and code generators live in Lux.
+
+Lux and Box share the `rats-script` rule for a complete replay. Lux checks
+one summary from each kernel in order, then matches the requested names
+against the actual theorem and goal names. Each theorem needs its own
+report showing zero native answers and no axioms. `script::complete`
+requires a nonempty request and equal counts of requested, reported and
+distinct trusted results. A duplicate or an extra untrusted theorem fails
+the replay. The parser stays in Lux.
 
 | Command | What it checks |
 | --- | --- |
 | `make lux-test` | Rust tests and live C++ checks with FTLC and both AnTT kernels |
-| `make lux-prove` | The Lux library and its two Rats dependencies together, then the shared native tests, direct contracts and three deliberate faults |
-| `make lux-rox` | Safety, absence of panics, termination and every `//@` rule in both Rats crates |
+| `make lux-prove` | The Lux library and its three Rats dependencies together, then the shared native tests, direct contracts and three deliberate faults |
+| `make lux-rox` | Safety, absence of panics, termination and every `//@` rule in all three Rats crates |
 | `make lux-rattle` | Everything in `lux-prove` plus the shared compatibility probes, recorded in `target/rattle.json` |
-| `make lux-den` | The three package proofs and a standalone Rats script fetched from a signed Den |
+| `make lux-den` | The four package proofs and a standalone Rats script fetched from a signed Den |
 
 The live bridge compares FTLC units byte for byte with direct builds, runs
 two generated implementations on 65,536 inputs each, and checks rejection
@@ -143,7 +151,7 @@ Use a prepared Rat 0.3.0 installation with the Rattle revision in
 install Rox at `.tools/rox/bin/rox`, put it on PATH or set `ROX=/path/to/rox`.
 The shared checker validates the source digests, prover, target, functions
 and rules before Lux saves `target/layout.rs.rox.json` and
-`target/flow.rs.rox.json`.
+`target/flow.rs.rox.json`, plus `target/script.rs.rox.json`.
 
 ### Check the proof list with a Den script
 
@@ -161,10 +169,11 @@ Retrieving a script alone runs no code from the Den.
 
 ### Working on the shared crates
 
-Edit [rats-layout](https://github.com/querygraph/rats/tree/main/crates/layout)
-and [rats-flow](https://github.com/querygraph/rats/tree/main/crates/flow)
+Edit [rats-layout](https://github.com/querygraph/rats/tree/main/crates/layout),
+[rats-flow](https://github.com/querygraph/rats/tree/main/crates/flow)
+and [rats-script](https://github.com/querygraph/rats/tree/main/crates/script)
 in `~/src/rats`. Run `make prove` and `make rox` there. To adopt a change,
-pin both dependencies in [Cargo.toml](Cargo.toml) to the same full Git
+pin all three dependencies in [Cargo.toml](Cargo.toml) to the same full Git
 revision, update Cargo.lock and rerun the Lux checks.
 
 Rat treats Git dependencies as unproved. The [Rust tests](tests/rats.rs)

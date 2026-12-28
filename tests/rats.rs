@@ -10,8 +10,8 @@ use std::{
 };
 
 const RATTLE: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
-const CRATES: [&str; 2] = ["flow", "layout"];
-const PACKAGES: [&str; 3] = ["lux_core", "rats_layout", "rats_flow"];
+const CRATES: [&str; 3] = ["flow", "layout", "script"];
+const PACKAGES: [&str; 4] = ["lux_core", "rats_layout", "rats_flow", "rats_script"];
 
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     let result = cmd.output().with_context(|| format!("running {cmd:?}"))?;
@@ -256,7 +256,11 @@ fn den_script() -> Result<()> {
 #[test]
 #[ignore = "requires Rox and the pinned Rattle toolchain"]
 fn rox() -> Result<()> {
-    let reports = ["flow.rs.rox.json", "layout.rs.rox.json"];
+    let reports = [
+        "flow.rs.rox.json",
+        "layout.rs.rox.json",
+        "script.rs.rox.json",
+    ];
     with_rats(
         |rats, target| {
             for (name, report) in CRATES.into_iter().zip(reports) {
@@ -275,9 +279,12 @@ fn rox() -> Result<()> {
 fn reject_incomplete_proofs_and_changed_inputs() -> Result<()> {
     let mut report = serde_json::json!({"rattle": RATTLE, "packages": [
         {"name":"rats_layout","proved":true}, {"name":"rats_flow","proved":true},
-        {"name":"lux_core","proved":true}
+        {"name":"lux_core","proved":true}, {"name":"rats_script","proved":true}
     ]});
     check_proof(&report)?;
+    let mut old = report.clone();
+    old["packages"].as_array_mut().unwrap().pop();
+    assert!(check_proof(&old).is_err());
     report["packages"][0]["proved"] = false.into();
     assert!(check_proof(&report).is_err());
     report["packages"][0]["proved"] = true.into();
