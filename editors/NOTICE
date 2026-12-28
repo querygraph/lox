@@ -1,4 +1,7 @@
 Lux for C++
+Copyright 2026 Alexy Khrabrov
+
+Lux, including the native CLI, is licensed under Apache License 2.0.
 
 The shared editor core under vscode/core comes from querygraph/grotto,
 revision 65434222b5e0745c3fc8c63193d9b2e7ff5f3233, via querygraph/vox

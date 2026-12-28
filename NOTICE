@@ -1,0 +1,15 @@
+Lux for C++
+Copyright 2026 Alexy Khrabrov
+
+The replay comparison in src/status.rs adapts querygraph/rox,
+blob d1d5ea0d57e6f29a921383d52b46a43dc6b1fb0a, under Apache License 2.0.
+Rox
+Copyright 2026 Alexy Khrabrov
+
+The table of cfg values in rox/src/conditions.rs, and the words of the proof
+steps in rox/prover.json, follow Rattle
+https://github.com/anthropics/rattle
+Apache License, Version 2.0
+
+Lux uses libraries from https://github.com/querygraph/rats under
+Apache License 2.0. See editors/NOTICE for the editor and bundled tools.

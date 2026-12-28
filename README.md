@@ -4,6 +4,10 @@ Lux is a native Rust compiler and proof driver for a small fragment of C++23
 and AnTT. The first target is PluPlu built with FTLC. Ordinary PluPlu builds
 and executables have no dependency on Lux or a prover.
 
+Lux, including its native CLI, is licensed under the [Apache License 2.0](LICENSE).
+See [NOTICE](NOTICE) for attribution and [editors/NOTICE](editors/NOTICE)
+for the separate terms of bundled tools.
+
 ## Check PluPlu
 
 Run these commands at the root of the Lux checkout. The Make targets use
