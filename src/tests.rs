@@ -64,6 +64,9 @@ fn reject_incomplete_evidence() {
     );
     let claims = ["lux.checked_f".to_string()];
     proof::evidence(&log, &claims).unwrap();
+    let large = log.replace("not checked:", "left for last: 1 large proof; not checked:");
+    proof::evidence(&large, &claims).unwrap();
+    assert!(proof::evidence(&large.replacen("0 files", "1 file", 1), &claims).is_err());
     let extra = theorem.replace("_f", "_g");
     let both = log.replace("passed", &format!("{extra}\npassed"));
     let requested = ["lux.checked_g".into(), "lux.checked_f".into()];

@@ -125,9 +125,14 @@ pub fn evidence(log: &str, claims: &[String]) -> Result<Vec<String>> {
 
     // Each kernel reports on the same cache. Two clean summaries from the
     // first kernel cannot stand in for a missing or failed second check.
-    let summary = Regex::new(
-        r#"^"cache": ([1-9][0-9]*) modules? checked; not checked: 0 files with statements alone, 0 second files with the same items(?:; not read: [^;]+)?$"#,
-    )?;
+    // AnTT can schedule large proofs last. They still require a clean
+    // "not checked" count, just like the rest of the module.
+    let summary = Regex::new(concat!(
+        r#"^"cache": ([1-9][0-9]*) modules? checked; "#,
+        r"(?:left for last: [1-9][0-9]* large proofs?; )?",
+        r"not checked: 0 files with statements alone, 0 second files with the same items",
+        r"(?:; not read: [^;]+)?$",
+    ))?;
     let mut lines = kernel
         .strip_suffix("\npassed\n")
         .context("kernel did not pass")?
