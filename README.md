@@ -104,13 +104,21 @@ file inventory.
   succeeded, 1 means AnTT refused the proof, and 2 means no result, including
   unsupported syntax, missing tools, timeouts and stale builds.
 
-The C++ reader accepts a single return expression in a free function or an
-inline static method with at least one parameter. It supports Boolean values,
-unsigned 32- and 64-bit words, literal constants, typed conversions, bitwise
-operations, constant in-range shifts, word comparisons, logical operations
-and conditional expressions. It requires pure, supported expressions in
-every branch. It declines ambiguous overloads, signed arithmetic, variable
-shifts, pointers, mutation, loops and calls.
+The C++ reader accepts free functions and static methods with at least one
+parameter. Bodies may bind initialized locals and branch with `if` when
+both paths return. Lux can inline direct, nonrecursive calls to supported
+functions defined in the same translation unit. It checks every branch.
+
+Values are Booleans and unsigned 32- or 64-bit words. The reader supports
+typed conversions, bitwise operations, in-range constant shifts, comparisons,
+logical operations, conditional expressions and wrapping addition, subtraction
+and multiplication. Division and remainder require a constant power of two.
+Lux declines ambiguous overloads, signed arithmetic, variable shifts, pointers,
+mutation, loops, instance calls, indirect calls and recursion.
+
+In a project build, `definitions.json` lists each definition and its first
+translation error in `word_error`. A null error means the reader can model
+the body. Check `report.json` for the selected claims and kernel results.
 
 The executable AnTT subset uses single-clause `abbrev pub` definitions with
 `Bit`, `W32` and `W64` interfaces, positional arguments, prefix operations from
