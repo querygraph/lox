@@ -1,0 +1,63 @@
+from lux.Word use W32, W64, zero4, zero8, zero16, zero32, and32, nz32, lt32, choose, shr32_1
+from lux.Word use Bit, eq32, or1, add32, add64, sub32, mul32, mul64, wide, shr32_4, shr64_32,
+  lit32_1, lit32_3, lit32_4, lit32_5, lit32_8, lit32_9, lit32_a, lit32_b,
+  lit64_8, lit64_100, lit64_9e3779b97f4a7c15, lit64_d1b54a32d192ed03
+
+-- In a local node, bits 0..3 are the tag and bits 8..31 are the
+-- loose bound variable range. In an export row bit 8 belongs to F_COPY.
+abbrev pub node_tag : W32 → W32
+node_tag w = (((w.0.0.0, zero4), zero8), zero16)
+
+abbrev pub node_lbr : W32 → W32
+node_lbr w = ((w.0.1, w.1.0), (w.1.1, zero8))
+
+abbrev pub node_sup : W32 → W32
+node_sup w = shr32_1 (node_lbr w)
+
+abbrev pub if_flag : W32 → W32 → W32 → W32
+if_flag w mask x = choose (nz32 (and32 w mask)) x zero32
+
+-- A cache hit must preserve both inputs. The low half comes first.
+abbrev pub under : W32 → W32 → W64
+under row sub = (sub, row)
+
+-- A two-component application key keeps its first input in the low half.
+abbrev pub two : W32 → W32 → W64
+two a b = (a, b)
+
+-- The smaller id occupies the high half, regardless of argument order.
+abbrev pub pair_key : W32 → W32 → W64
+pair_key a b = choose (lt32 a b) (b, a) (a, b)
+
+-- Both kernels must produce the same key.
+abbrev pub ref_pair_key : W32 → W32 → W64
+ref_pair_key a b = pair_key a b
+
+-- Export rows occupy three slots. All arithmetic here wraps at the
+-- specified word width. Array bounds are separate obligations.
+abbrev pub row_at : W32 → W32
+row_at number = mul32 number lit32_3
+
+abbrev pub name_mark : W64 → W32 → W64
+name_mark h id = (add32 id lit32_1, h.1)
+
+-- The literal triples have different discriminants in the two stores.
+abbrev pub fast_literal : W32 → Bit
+fast_literal t = or1 (or1 (eq32 t lit32_9) (eq32 t lit32_a)) (eq32 t lit32_b)
+
+abbrev pub ref_literal : W32 → Bit
+ref_literal t = or1 (or1 (eq32 t lit32_8) (eq32 t lit32_9)) (eq32 t lit32_a)
+
+abbrev pub is_binder_tag : W32 → Bit
+is_binder_tag t = or1 (eq32 t lit32_4) (eq32 t lit32_5)
+
+abbrev pub app_hash : W32 → W32 → W64
+app_hash f a = shr64_32 (add64 (mul64 (wide f) lit64_9e3779b97f4a7c15) (mul64 (wide a) lit64_d1b54a32d192ed03))
+
+abbrev pub kara_scratch : W64 → W64
+kara_scratch n = add64 (mul64 lit64_8 n) lit64_100
+
+-- A half-open interval touches the lines containing its first and last
+-- slots, with one line counted even for a reversed or empty interval.
+abbrev pub lines_between : W32 → W32 → W64
+lines_between a b = wide (add32 (sub32 (shr32_4 (shr32_1 (choose (lt32 a b) (sub32 b lit32_1) a))) (shr32_4 (shr32_1 a))) lit32_1)

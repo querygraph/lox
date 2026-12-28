@@ -1,0 +1,5 @@
+{
+  "extends": "./vscode/core/tsconfig.base.json",
+  "compilerOptions": {"noEmit":true},
+  "include": ["vscode/*.ts", "vscode/core/**/*.ts","vscode/test/*.ts","build.ts"]
+}

@@ -1,0 +1,37 @@
+-- A flag is on when control may reach that destination.
+-- The order is successor, break, continue and return.
+from lux.Word use Bit, on, off, and1, or1, inv1
+
+abbrev pub Flow : Type 0
+Flow = (Bit × Bit) × (Bit × Bit)
+
+abbrev pub step : Flow
+step = ((on, off), (off, off))
+abbrev pub stop : Flow
+stop = ((off, off), (off, off))
+abbrev pub leave : Flow
+leave = ((off, on), (off, off))
+abbrev pub again : Flow
+again = ((off, off), (on, off))
+abbrev pub give : Flow
+give = ((off, off), (off, on))
+
+abbrev pub seq : Flow → Flow → Flow
+seq a b = ((and1 a.0.0 b.0.0, or1 a.0.1 (and1 a.0.0 b.0.1)), (or1 a.1.0 (and1 a.0.0 b.1.0), or1 a.1.1 (and1 a.0.0 b.1.1)))
+
+abbrev pub alt : Flow → Flow → Flow
+alt a b = ((or1 a.0.0 b.0.0, or1 a.0.1 b.0.1), (or1 a.1.0 b.1.0, or1 a.1.1 b.1.1))
+
+-- break leaves a switch, continue remains for the enclosing loop.
+abbrev pub switchExit : Flow → Flow
+switchExit a = ((or1 a.0.0 a.0.1, off), a.1)
+
+abbrev pub loopExit : Bit → Bit → Flow → Flow
+loopExit skip finish a = ((or1 (or1 a.0.1 skip) (and1 finish (or1 a.0.0 a.1.0)), off), (off, a.1.1))
+
+abbrev pub complete : Flow → Bit
+complete a = inv1 (or1 a.0.1 a.1.0)
+abbrev pub valueExit : Flow → Bit
+valueExit a = and1 (complete a) (inv1 a.0.0)
+abbrev pub neverExit : Flow → Bit
+neverExit a = and1 (valueExit a) (inv1 a.1.1)

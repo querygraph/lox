@@ -1,0 +1,24 @@
+Lux for C++
+
+The shared editor core under vscode/core comes from querygraph/grotto,
+revision 65434222b5e0745c3fc8c63193d9b2e7ff5f3233, via querygraph/vox
+9328bde42b8f32752b5d9b1ce7012ffece96b952. Apache License 2.0.
+Lux adapts editor.ts, manifest.ts and types.ts for multiple suffixes and
+an explicit whole-file request. core.json records the upstream hashes.
+
+The saved replay comparison in ../src/status.rs adapts querygraph/rox,
+blob d1d5ea0d57e6f29a921383d52b46a43dc6b1fb0a, under Apache License 2.0.
+Rox
+Copyright 2026 Alexy Khrabrov
+
+The table of cfg values in rox/src/conditions.rs, and the words of the proof
+steps in rox/prover.json, follow Rattle
+https://github.com/anthropics/rattle
+Apache License, Version 2.0
+
+The local build includes FTLC 0.4.24 from rysana-os/ftlc and the unmodified
+portable AnTT image from Vox. They remain under their respective terms.
+FTLC https://github.com/rysana-os/ftlc/releases/tag/0.4.24
+AnTT https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56
+Image sources and notices https://github.com/querygraph/vox/releases
+The bundled Docker layer includes the component copyright files.

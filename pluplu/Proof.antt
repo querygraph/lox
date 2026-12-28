@@ -1,0 +1,40 @@
+from lux.Word use Bit, off, on, W2, W4, W8, W16, W32, Same, same,
+  zero2, zero4, zero8, zero16, zero32, or1, or2, or4, or8, or16, or32, lt32, choose
+from lux.Word use add32, lit32_1
+use lux.Goals
+
+-- OR with zero on the right reduces directly. On the left, split
+-- the bit once, then lift its path through the product of each size.
+left1 : (x : Bit) → Same (or1 off x) x
+left1 off = same
+left1 on = same
+
+left2 : (x : W2) → Same (or2 zero2 x) x
+left2 x = λ i. (left1 x.0 i, left1 x.1 i)
+
+left4 : (x : W4) → Same (or4 zero4 x) x
+left4 x = λ i. (left2 x.0 i, left2 x.1 i)
+
+left8 : (x : W8) → Same (or8 zero8 x) x
+left8 x = λ i. (left4 x.0 i, left4 x.1 i)
+
+left16 : (x : W16) → Same (or16 zero16 x) x
+left16 x = λ i. (left8 x.0 i, left8 x.1 i)
+
+left32 : (x : W32) → Same (or32 zero32 x) x
+left32 x = λ i. (left16 x.0 i, left16 x.1 i)
+
+pub proof_under : Goals.Goal_under
+proof_under row sub = λ i. (left32 sub i, row)
+
+pub proof_two : Goals.Goal_two
+proof_two a b = λ i. (left32 a i, b)
+
+pub proof_name_mark : Goals.Goal_name_mark
+proof_name_mark h id = λ i. (left32 (add32 id lit32_1) i, h.1)
+
+pub proof_pair_key : Goals.Goal_pair_key
+proof_pair_key a b = λ i. choose (lt32 a b) (left32 b i, a) (left32 a i, b)
+
+pub proof_ref_pair_key : Goals.Goal_ref_pair_key
+proof_ref_pair_key = proof_pair_key
