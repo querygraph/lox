@@ -6,7 +6,7 @@ LOX_ROOT = $(abspath $(patsubst ~/%,$(HOME)/%,$(PLUPLU)))
 LOX_FTLC = $(if $(findstring /,$(FTLC)),$(abspath $(FTLC)),$(FTLC))
 LOX_ROX = $(if $(findstring /,$(ROX)),$(abspath $(ROX)),$(ROX))
 
-.PHONY: lox lox-check lox-test lox-interop lox-prove lox-rattle lox-rox lox-den
+.PHONY: lox lox-check lox-test lox-features lox-interop lox-prove lox-rattle lox-rox lox-den
 
 lox:
 	cargo build --locked
@@ -21,6 +21,9 @@ lox-check: lox $(filter $(PINNED_FTLC),$(FTLC))
 lox-test: $(filter $(PINNED_FTLC),$(FTLC))
 	cargo test --locked --lib --bin lox
 	FTLC="$(LOX_FTLC)" PLUPLU="$(LOX_ROOT)" cargo test --locked --test bridge -- --ignored --test-threads=1
+
+lox-features: $(filter $(PINNED_FTLC),$(FTLC))
+	FTLC="$(LOX_FTLC)" cargo test --locked --test features -- --ignored --test-threads=1
 
 lox-interop: $(filter $(PINNED_FTLC),$(FTLC))
 	FTLC="$(LOX_FTLC)" LOX_TEST_ROX="$(LOX_ROX)" cargo test --locked --test bridge -- --ignored --exact rox_editor_verifies_the_current_buffer_and_recovers_after_repair

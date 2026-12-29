@@ -8,6 +8,7 @@ use lox::{
     ir::{Expr, Function, Term},
     word,
 };
+use regex::Regex;
 use std::{fs, path::Path};
 
 pub struct Rule {
@@ -70,6 +71,19 @@ pub fn inline(
     params: &[String],
     rules: &[String],
 ) -> Result<Rule> {
+    let paths = params;
+    let mut params = Vec::new();
+    for path in paths {
+        if let Some(member) = path.strip_prefix("this->") {
+            ensure!(
+                !paths.iter().any(|param| param == member),
+                "field shadows a parameter: {member}"
+            );
+            params.push(member.to_owned());
+        } else {
+            params.push(path.clone());
+        }
+    }
     ensure!(
         params.len() == source.inputs.len()
             && params.iter().all(|p| !p.is_empty()
@@ -80,14 +94,22 @@ pub fn inline(
     let mut pre = Vec::new();
     let mut post = Vec::new();
     let mut returns = None;
+    let receiver = Regex::new(r"\bthis[ \t]*->[ \t]*([A-Za-z_]\w*)")?;
     for line in rules {
+        for field in receiver.captures_iter(line) {
+            ensure!(
+                paths.contains(&format!("this->{}", &field[1])),
+                "contract reads an unavailable field"
+            );
+        }
+        let line = receiver.replace_all(line, "$1");
         if let Some(x) = line.strip_prefix("requires ") {
             pre.push(format!("({})", checked_expression(x)?));
         } else if let Some(x) = line.strip_prefix("ensures ") {
             post.push(format!("({})", checked_expression(x)?));
         } else if let Some(x) = line.strip_prefix("returns ") {
             ensure!(
-                returns.replace(checked_expression(x)?).is_none(),
+                returns.replace(checked_expression(x)?.to_owned()).is_none(),
                 "duplicate returns clause"
             );
         } else {
@@ -108,7 +130,7 @@ pub fn inline(
     let mut cpp = String::from(
         "using u32 = unsigned; using u64 = unsigned long long; using uint32_t = u32; using uint64_t = u64;\n",
     );
-    if let Some(x) = returns {
+    if let Some(x) = &returns {
         cpp.push_str(&format!("{ret} contract({sig}) {{ return ({x}); }}\n"));
     } else {
         cpp.push_str(&format!(

@@ -19,6 +19,12 @@ int main() {
     if (app_hash(x, y) != ((0x9E3779B97F4A7C15ull * x + 0xD1B54A32D192ED03ull * y) >> 32)) return 9;
     if (kara_scratch(xy) != ((xy + 32) << 3)) return 10;
     if (lines_between(x, y) != (y > x ? (y - 1) / 32 - x / 32 + 1 : 1)) return 11;
+    if (tier_used(x, y) != y - x) return 12;
+    if (step_budget(xy, ordered) != (xy < ordered ? xy : ordered)) return 13;
+    if (vec_size(x) != x || vec_empty(x) != (x == 0)) return 14;
+    if (run_of(y, x) != xy) return 15;
+    if (list_op(x, y, x, 2, 3, 4) != (x != 0xffffffffu)) return 16;
+    if (list_op(0xffffffffu, x, y, 0xffffffffu, 3, 4)) return 17;
     x = y;
   }
 }

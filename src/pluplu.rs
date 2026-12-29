@@ -6,7 +6,9 @@ pub const PROOF: &str = include_str!("../pluplu/Proof.antt");
 pub fn export(file: &str, id: &str) -> Option<&'static str> {
     TARGETS.iter().find_map(|&(unit, cpp, public)| {
         let expected = match public {
-            "under" | "two" => "fast.h",
+            "under" | "two" | "tier_used" | "step_budget" => "fast.h",
+            "vec_size" | "vec_empty" => "base.h",
+            "list_op" => "prelude.h",
             "node_tag" | "node_lbr" | "node_sup" | "if_flag" | "row_at" => "store.h",
             _ => unit,
         };
@@ -47,4 +49,10 @@ pub const TARGETS: &[(&str, &str, &str)] = &[
     ("ref_term.cpp", "app_hash", "app_hash"),
     ("bignum.cpp", "kara_scratch", "kara_scratch"),
     ("fast_eval.cpp", "lines_between", "lines_between"),
+    ("fast_tc.cpp", "Tier::used", "tier_used"),
+    ("fast_tc.cpp", "FK::steps_in_all", "step_budget"),
+    ("fast_tc.cpp", "Vec::size", "vec_size"),
+    ("fast_tc.cpp", "Vec::empty", "vec_empty"),
+    ("fast_tc.cpp", "Prelude::list_op", "list_op"),
+    ("check.cpp", "run_of", "run_of"),
 ];

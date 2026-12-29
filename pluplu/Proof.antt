@@ -30,6 +30,9 @@ proof_under row sub = λ i. (left32 sub i, row)
 pub proof_two : Goals.Goal_two
 proof_two a b = λ i. (left32 a i, b)
 
+pub proof_run_of : Goals.Goal_run_of
+proof_run_of a b = λ i. (left32 a i, b)
+
 pub proof_name_mark : Goals.Goal_name_mark
 proof_name_mark h id = λ i. (left32 (add32 id lit32_1) i, h.1)
 

@@ -27,7 +27,7 @@ lox verify ../pluplu build/checked
 A directory selects the bundled [specification](pluplu/Spec.antt) and
 [proofs](pluplu/Proof.antt). Lox reads the source list from PluPlu's Makefile,
 compiles each unit with `-std=c++23 -O3`, and compares the linked program
-with a direct FTLC build. The [16 selected definitions](src/pluplu.rs)
+with a direct FTLC build. The [22 selected definitions](src/pluplu.rs)
 include the following examples.
 
 | Selected definition | Equality checked for all input words |
@@ -38,6 +38,11 @@ include the following examples.
 | `if_flag` | Return the supplied value exactly when the mask intersects the word, otherwise return zero |
 | `FK::under` | Preserve the row in the high half and the substitution in the low half |
 | `pair_key` in each kernel | Pack the smaller ID high and the larger ID low |
+| `Tier::used` | Subtract the first offset from the next offset modulo 2³² |
+| `FK::steps_in_all` | Take the smaller of the two step budgets |
+| `Vec::size`, `Vec::empty` | Read the length and test whether it is zero |
+| `Prelude::list_op` | Match a registered list operation and exclude the sentinel |
+| `run_of` | Pack both endpoints of a run into one word |
 
 The reference implementation is named `ref_pair_key` in AnTT. The
 claims cover selected helpers. The remaining functions, concurrent access,
@@ -106,8 +111,17 @@ file inventory.
   succeeded, 1 means AnTT refused the proof, and 2 means no result, including
   unsupported syntax, missing tools, timeouts and stale builds.
 
-The C++ reader accepts free functions and static methods with at least one
-parameter. Bodies may bind initialized locals and branch with `if` when
+The C++ reader accepts free functions, static methods and nonvirtual
+`const` methods. A method can read scalar fields of a live, initialized
+receiver and call other read-only methods on that receiver. In the model
+ordinary arguments come first. Read fields follow in lexical path order.
+`units[].bindings` records the names and bit widths. For example,
+`Tier::used` takes `this->first` and `this->n` in that order. An inline
+rule can name these fields with or without `this->`. Bit-fields, mutable
+members, unions and volatile reads are rejected. The model assumes the
+receiver is valid throughout the call.
+
+Bodies may bind initialized locals and branch with `if` when
 both paths return. Lox can inline direct, nonrecursive calls to supported
 functions defined in the same translation unit. It checks every branch.
 
@@ -116,7 +130,7 @@ typed conversions, bitwise operations, in-range constant shifts, comparisons,
 logical operations, conditional expressions and wrapping addition, subtraction
 and multiplication. Division and remainder require a constant power of two.
 Lox declines ambiguous overloads, signed arithmetic, variable shifts, pointers,
-mutation, loops, instance calls, indirect calls and recursion.
+mutation, loops, indirect calls and recursion.
 
 In a project build, `definitions.json` lists each definition and its first
 translation error in `word_error`. A null error means the reader can model
@@ -152,6 +166,7 @@ the replay. The parser stays in Lox.
 | `make lox-rox` | Safety, absence of panics, termination and every `//@` rule in all three Rats crates |
 | `make lox-rattle` | Everything in `lox-prove` plus the shared compatibility probes, recorded in `target/rattle.json` |
 | `make lox-den` | The four package proofs and a standalone Rats script fetched from a signed Den |
+| `make lox-features` | Exercise C++ examples and failing edits with FTLC and both AnTT kernels |
 
 The live bridge compares FTLC units byte for byte with direct builds, runs
 two generated implementations on 65,536 inputs each, and checks rejection

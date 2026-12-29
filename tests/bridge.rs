@@ -162,7 +162,7 @@ fn two_kernels_and_native_round_trip() {
         &["build", checkout.to_str().unwrap(), "--out", "checked"],
         0,
     );
-    assert_eq!(report["claims"].as_array().unwrap().len(), 16);
+    assert_eq!(report["claims"].as_array().unwrap().len(), 22);
     assert_eq!(
         report["coverage"]["units"],
         report["units"].as_array().unwrap().len()

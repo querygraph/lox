@@ -1,4 +1,5 @@
-from lox.Word use W32, W64, zero4, zero8, zero16, zero32, and32, nz32, lt32, choose, shr32_1
+from lox.Word use W32, W64, zero4, zero8, zero16, zero32, and32, nz32, lt32, lt64, choose, shr32_1
+from lox.Word use inv1, and1, ones32
 from lox.Word use Bit, eq32, or1, add32, add64, sub32, mul32, mul64, wide, shr32_4, shr64_32,
   lit32_1, lit32_3, lit32_4, lit32_5, lit32_8, lit32_9, lit32_a, lit32_b,
   lit64_8, lit64_100, lit64_9e3779b97f4a7c15, lit64_d1b54a32d192ed03
@@ -61,3 +62,25 @@ kara_scratch n = add64 (mul64 lit64_8 n) lit64_100
 -- slots, with one line counted even for a reversed or empty interval.
 abbrev pub lines_between : W32 → W32 → W64
 lines_between a b = wide (add32 (sub32 (shr32_4 (shr32_1 (choose (lt32 a b) (sub32 b lit32_1) a))) (shr32_4 (shr32_1 a))) lit32_1)
+
+-- Read-only projections of a live object. Field paths are in lexical order.
+-- The count wraps at 32 bits. This does not assert the allocator invariant.
+abbrev pub tier_used : W32 → W32 → W32
+tier_used first n = sub32 n first
+
+abbrev pub step_budget : W64 → W64 → W64
+step_budget first_try step_limit = choose (lt64 step_limit first_try) step_limit first_try
+
+abbrev pub vec_size : W32 → W32
+vec_size n = n
+
+abbrev pub vec_empty : W32 → Bit
+vec_empty n = eq32 n zero32
+
+-- Even an unregistered entry whose value is NONE must not match.
+abbrev pub list_op : W32 → W32 → W32 → W32 → W32 → W32 → Bit
+list_op name concat get_d get_fin length set = and1 (inv1 (eq32 name ones32)) (or1 (or1 (or1 (or1 (eq32 name length) (eq32 name concat)) (eq32 name set)) (eq32 name get_d)) (eq32 name get_fin))
+
+-- Half-open ranges are packed low endpoint first.
+abbrev pub run_of : W32 → W32 → W64
+run_of lo hi = (lo, hi)

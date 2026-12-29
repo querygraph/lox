@@ -46,14 +46,12 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                     "ambiguous definition on line {}",
                     item.line
                 );
-                let code = frontend::function(*f)?;
-                let params = f
-                    .get_arguments()
-                    .context("missing formal arguments")?
-                    .iter()
-                    .map(|p| p.get_name().unwrap_or_default())
-                    .collect();
-                Ok(Target { code, params })
+                let t = frontend::analyze(*f)?;
+                let params = t.inputs.iter().map(|p| p.path.clone()).collect();
+                Ok(Target {
+                    code: t.into_total()?,
+                    params,
+                })
             })
             .collect())
     })
@@ -111,7 +109,7 @@ impl Assessment<'_> {
                 actual: f.body.clone(),
             }
         };
-        let contract = json!({"rules":promise,"signature":item.signature,"inputs":f.inputs,"output":f.body.bits,"spec":rule.spec});
+        let contract = json!({"rules":promise,"signature":item.signature,"parameters":target.params,"inputs":f.inputs,"output":f.body.bits,"spec":rule.spec});
         let rule_hash = digest(serde_json::to_vec(&contract)?);
         let mut report = result(item, "open", "AnTT has not proved the rule");
         report["rule"] =

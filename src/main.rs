@@ -227,13 +227,22 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
             .with_extension("o");
         let text = frontend::compile(&ftlc, path, &obj, generated)?;
         let record = unit::read(path, &obj, generated)?;
-        let functions = frontend::parse(&clang, &text, |root, parsed| {
+        let models = frontend::parse(&clang, &text, |root, parsed| {
             if source.is_dir() {
                 coverage.inspect(root, parsed, path, dir)?;
             }
-            frontend::extract(root, &targets)
+            frontend::select(root, &targets)
         })
         .with_context(|| format!("typed extraction for {}", path.display()))?;
+        let bindings = models
+            .iter()
+            .zip(&targets)
+            .map(|(t, id)| json!({"symbol":id, "inputs":t.inputs}))
+            .collect::<Vec<_>>();
+        let functions = models
+            .into_iter()
+            .map(frontend::Translation::into_total)
+            .collect::<Result<Vec<_>>>()?;
         if source.is_dir() {
             let name = path.file_name().and_then(|p| p.to_str()).unwrap();
             let entries = pluplu::TARGETS.iter().filter(|(file, _, _)| *file == name);
@@ -245,7 +254,7 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
             fs.extend(functions);
         }
         let mut info = json!({"source":if generated {Path::new("generated.cpp")} else {path},
-            "selected":targets,"preprocessed_sha256":digest(&text),"ftlc_unit":record});
+            "selected":targets,"bindings":bindings,"preprocessed_sha256":digest(&text),"ftlc_unit":record});
         if opt.action == Action::Model {
             fs::remove_file(&obj)?;
         } else {

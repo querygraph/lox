@@ -166,7 +166,10 @@ impl Visitor<'_> {
                 instances: BTreeSet::new(),
                 nodes: self.tree.nodes.len() - begin,
                 calls: BTreeSet::new(),
-                word_error: frontend::function(c).err().map(|e| format!("{e:#}")),
+                word_error: frontend::analyze(c)
+                    .and_then(frontend::Translation::into_total)
+                    .err()
+                    .map(|e| format!("{e:#}")),
             });
         d.instances.insert(self.unit.into());
         d.calls.extend(own);
