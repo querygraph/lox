@@ -1,6 +1,6 @@
 //! Translate typed C++ conversions and binary operators. Clang has already
-//! applied the integer promotions. Both operands of a logical operator
-//! must be pure and total even though C++ short-circuits.
+//! applied the integer promotions. The frontend keeps the path on
+//! which each operand is evaluated for the separate safety checks.
 use crate::ir::{Expr, Term};
 use crate::layout::{shift_ok, word};
 

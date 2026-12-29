@@ -36,6 +36,32 @@ pub fn ty(n: u8) -> String {
 }
 
 impl Expr {
+    pub fn not_bit(self) -> Self {
+        if let Term::Const(v) = self.term {
+            return Self::lit(1, v ^ 1);
+        }
+        Self::app(1, "inv1", vec![self])
+    }
+
+    pub fn both(self, rhs: Self) -> Self {
+        match (&self.term, &rhs.term) {
+            (Term::Const(0), _) | (_, Term::Const(0)) => Self::lit(1, 0),
+            (Term::Const(1), _) => rhs,
+            (_, Term::Const(1)) => self,
+            _ if self == rhs => self,
+            _ => Self::app(1, "and1", vec![self, rhs]),
+        }
+    }
+
+    pub fn branch(test: Self, yes: Self, no: Self) -> Self {
+        match test.term {
+            Term::Const(1) => yes,
+            Term::Const(0) => no,
+            _ if yes == no => yes,
+            _ => Self::app(yes.bits, "choose", vec![test, yes, no]),
+        }
+    }
+
     pub fn arg(bits: u8, i: usize) -> Self {
         Self {
             bits,

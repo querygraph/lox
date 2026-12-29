@@ -9,13 +9,20 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use clang::Clang;
-use lox::{evaluate, ir::Function, reverse};
+use lox::{
+    evaluate,
+    ir::{Expr, Function},
+    reverse,
+};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 struct Target {
     code: Function,
     params: Vec<String>,
+    inputs: Vec<frontend::Input>,
+    checks: Vec<frontend::Obligation>,
+    domain: Vec<String>,
 }
 
 fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec<Result<Target>>> {
@@ -49,7 +56,10 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                 let t = frontend::analyze(*f)?;
                 let params = t.inputs.iter().map(|p| p.path.clone()).collect();
                 Ok(Target {
-                    code: t.into_total()?,
+                    code: t.code,
+                    inputs: t.inputs,
+                    checks: t.obligations,
+                    domain: t.domain,
                     params,
                 })
             })
@@ -81,8 +91,16 @@ impl Assessment<'_> {
                 "both inline and companion contracts present"
             );
             f.name = "subject".into();
-            rules::inline(self.clang, f, &target.params, &promise)?
+            ensure!(
+                authored.is_none(),
+                "cannot combine an authored proof with inline rules"
+            );
+            rules::inline(self.clang, f, &target.inputs, &promise)?
         } else {
+            ensure!(
+                target.checks.is_empty(),
+                "conditional safety requires an inline contract"
+            );
             let text = if let Some(spec) = &self.spec {
                 spec.clone()
             } else if let Some(name) = role {
@@ -103,13 +121,15 @@ impl Assessment<'_> {
             promise.push(format!("equals Spec.{} on every input", f.name));
             Rule {
                 spec: text,
+                definitions: Vec::new(),
+                safety: Vec::new(),
                 guard: None,
                 post: false,
                 expected: contract.body,
                 actual: f.body.clone(),
             }
         };
-        let contract = json!({"rules":promise,"signature":item.signature,"parameters":target.params,"inputs":f.inputs,"output":f.body.bits,"spec":rule.spec});
+        let contract = json!({"rules":promise,"signature":item.signature,"parameters":target.params,"domain":target.domain,"inputs":f.inputs,"output":f.body.bits,"spec":rule.spec});
         let rule_hash = digest(serde_json::to_vec(&contract)?);
         let mut report = result(item, "open", "AnTT has not proved the rule");
         report["rule"] =
@@ -118,6 +138,7 @@ impl Assessment<'_> {
             promise
                 .iter()
                 .filter(|s| s.starts_with("requires "))
+                .chain(&target.domain)
                 .collect::<Vec<_>>()
         );
         report["asked"] = json!(
@@ -137,9 +158,69 @@ impl Assessment<'_> {
         let relative = dir.file_name().unwrap();
         report["project"] = json!(relative.to_str().unwrap());
         report["export"] = json!(f.name);
-        if let Some((xs, a, b)) =
-            evaluate::witness(&f.inputs, &rule.actual, &rule.expected, rule.guard.as_ref())
+        let checks = &mut target.checks;
+        checks.extend(rule.safety.iter().cloned());
+        if !checks.is_empty() {
+            report["safety"] = json!(checks.iter().map(|o| &o.description).collect::<Vec<_>>());
+            report["asked"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("all evaluated operations are defined"));
+        }
+        let mut example = None;
+        let safe = checks
+            .iter()
+            .fold(Expr::lit(1, 1), |x, o| x.both(o.condition.clone()));
+        if !checks.is_empty() {
+            example = evaluate::witness(&f.inputs, &safe, &Expr::lit(1, 1), rule.guard.as_ref())
+                .map(|(xs, _, _)| xs);
+        }
+        if example.is_none() && rule.actual != rule.expected {
+            example =
+                evaluate::witness(&f.inputs, &rule.actual, &rule.expected, rule.guard.as_ref())
+                    .map(|(xs, _, _)| xs);
+        }
+        if example.is_none()
+            && !rule.definitions.is_empty()
+            && (!checks.is_empty() || rule.guard.is_some() || rule.actual != rule.expected)
         {
+            match crate::decision::reduce(dir, f, &rule, checks) {
+                Ok(reduction) => {
+                    report["decisions"] = json!({"nodes":reduction.nodes,"steps":reduction.steps});
+                    example = reduction.counterexample;
+                }
+                Err(e) => {
+                    report["detail"] = json!(format!("{e:#}"));
+                    report["message"] = json!("Could not construct the required AnTT proof");
+                    return Ok(report);
+                }
+            }
+        }
+        if let Some(xs) = example {
+            if let Some(guard) = &rule.guard {
+                ensure!(
+                    evaluate::run(guard, &xs) == Some(1),
+                    "invalid counterexample outside precondition"
+                );
+            }
+            for o in checks {
+                if evaluate::run(&o.condition, &xs).context("undefined example condition")? == 0 {
+                    let arguments = target
+                        .params
+                        .iter()
+                        .zip(&xs)
+                        .map(|(n, v)| format!("{n} = {v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    report["verdict"] = json!("refuted");
+                    report["message"] = json!(format!("Failed for {arguments}. {}", o.description));
+                    report["example"] = json!({"inputs":xs,"violated":o.description});
+                    return Ok(report);
+                }
+            }
+            let a = evaluate::run(&rule.actual, &xs).context("cannot evaluate the result")?;
+            let b = evaluate::run(&rule.expected, &xs).context("cannot evaluate the contract")?;
+            ensure!(a != b, "circuit counterexample did not reproduce");
             let actual = evaluate::run(&f.body, &xs)
                 .context("counterexample escaped the supported fragment")?;
             report["verdict"] = json!("refuted");

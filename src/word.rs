@@ -48,6 +48,12 @@ pub fn library() -> String {
         let t = ty(n);
         def(&t, "Type 0", "", &format!("{half} × {half}"));
         def(
+            &format!("mux{n}"),
+            &format!("Bit → {t} → {t} → {t}"),
+            " c x y",
+            &format!("(mux{h} c x.0 y.0, mux{h} c x.1 y.1)"),
+        );
+        def(
             &format!("join{n}"),
             &format!("{half} → {half} → {t}"),
             " x y",
@@ -208,6 +214,27 @@ pub fn params(f: &Function, typed: bool) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+// For a proof by bit reduction, each selection has to reduce under
+// projections even when the discriminator is still a variable.
+fn pointwise(x: &mut Expr) {
+    if let Term::App(f, args) = &mut x.term {
+        if f == "choose" && x.bits > 1 {
+            *f = format!("mux{}", x.bits);
+        }
+        for arg in args {
+            pointwise(arg);
+        }
+    }
+}
+
+pub fn circuit_model(fs: &[Function]) -> String {
+    let mut fs = fs.to_vec();
+    for f in &mut fs {
+        pointwise(&mut f.body);
+    }
+    model(&fs)
 }
 
 pub fn model(fs: &[Function]) -> String {

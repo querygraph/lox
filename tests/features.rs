@@ -101,3 +101,69 @@ fn unsupported_member_access_is_not_an_input() {
         assert_eq!(no["status"], "inconclusive");
     }
 }
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn arrays_references_and_field_wise_initialization() {
+    let code = r#"
+struct Point { unsigned x, y; unsigned sum() const { return x + y; } };
+struct Pair {
+    unsigned first, second;
+    Pair(unsigned a, unsigned b) : first(a), second(b) {}
+};
+//@ requires i < 4u
+//@ returns p.x + 2u + a[i]
+unsigned at(const unsigned (&a)[4], const Point &p, const unsigned &i) {
+    unsigned b[2] = {1, 2};
+    Point q{p.x, b[1]};
+    Pair pair(q.sum(), a[i]);
+    return pair.first + pair.second;
+}
+"#;
+    let good = assess(code, "at", "proved");
+    assert_eq!(good["given"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        good["rule"]["contract"]["parameters"],
+        json!(["a[0]", "a[1]", "a[2]", "a[3]", "i", "p.x"])
+    );
+    let weak = assess(&code.replace("i < 4u", "i <= 4u"), "at", "refuted");
+    assert_eq!(weak["example"]["inputs"][4], 4);
+    assert!(weak["example"].get("result").is_none());
+    assert!(
+        weak["example"]["violated"]
+            .as_str()
+            .unwrap()
+            .contains("0..4")
+    );
+    let changed = assess(
+        &code.replace("pair.first +", "pair.first -"),
+        "at",
+        "refuted",
+    );
+    assert_eq!(changed["rule"]["digest"], good["rule"]["digest"]);
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("case.cpp"), code).unwrap();
+    let no = run(tmp.path(), &["model", "case.cpp", "--only", "at"], 2);
+    assert_eq!(no["status"], "inconclusive");
+}
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn safety_uses_the_evaluated_path_and_includes_unused_results() {
+    let src = r#"
+//@ returns i < 2u ? a[i] : 0u
+unsigned pick(const unsigned (&a)[2], unsigned i) {
+    return i < 2u ? a[i] : 0u;
+}
+"#;
+    let r = assess(src, "pick", "proved");
+    assert!(r["decisions"]["steps"].as_u64().unwrap() > 0);
+    let bad = src.replace("return i", "unsigned unused = a[i]; return i");
+    let e = assess(&bad, "pick", "refuted");
+    assert_eq!(e["example"]["inputs"][2], 2);
+    let or = "//@ returns x | y\nunsigned combine(unsigned x, unsigned y) { return y | x; }";
+    let r = assess(or, "combine", "proved");
+    assert!(r["decisions"]["steps"].as_u64().unwrap() > 0);
+    let unchecked = "//@ returns x\nunsigned f(unsigned x){ unsigned b[2]; return b[0]; }";
+    assess(unchecked, "f", "unknown");
+}

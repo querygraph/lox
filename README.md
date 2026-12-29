@@ -147,6 +147,23 @@ rule can name these fields with or without `this->`. Bit-fields, mutable
 members, unions and volatile reads are rejected. The model assumes the
 receiver is valid throughout the call.
 
+Const references bind initialized, stable values. A scalar, a field of a
+record and each element of a fixed array have distinct names in the model.
+Local aggregates and field-wise constructors must initialize all members.
+For a dynamic subscript, use an inline contract and `lox assess`.
+
+```cpp
+//@ requires i < 4u
+//@ returns row[i]
+unsigned at(const unsigned (&row)[4], unsigned i) { return row[i]; }
+```
+
+Lox translates each access into a selection and a separate bounds check on
+the path that reaches it. AnTT checks definedness and the result under the
+precondition. Unconditional `lox model` rejects pending safety obligations.
+The decision procedure generates proof terms for the same two kernels.
+Witnesses are evaluated again on the word expressions before being reported.
+
 Bodies may bind initialized locals and branch with `if` when
 both paths return. Lox can inline direct, nonrecursive calls to supported
 functions defined in the same translation unit. It checks every branch.

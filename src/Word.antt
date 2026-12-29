@@ -26,10 +26,13 @@ xor1 x y = choose y (inv1 x) x
 
 -- Compare the leading bit, using the answer for the rest on a tie.
 abbrev pub cmp1 : Bit → Bit → Bit → Bit
-cmp1 off off rest = rest
-cmp1 off on rest = on
-cmp1 on off rest = off
-cmp1 on on rest = rest
+cmp1 x y rest = choose x (choose y rest off) (choose y on rest)
+
+abbrev pub eq1 : Bit → Bit → Bit
+eq1 x y = inv1 (xor1 x y)
+
+abbrev pub mux1 : Bit → Bit → Bit → Bit
+mux1 c x y = choose c x y
 
 abbrev pub nz1 : Bit → Bit
 nz1 x = x

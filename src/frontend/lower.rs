@@ -27,7 +27,9 @@ fn width(t: Type) -> Result<u8> {
     }
 }
 
-type Bindings<'a> = Vec<(Entity<'a>, Expr)>;
+mod data;
+use data::{Data, Record};
+type Bindings<'a> = Vec<(Entity<'a>, Data)>;
 
 /// Paths are identities in the C++ source. Two occurrences of the same
 /// path must refer to the same entry value, even in an inlined callee.
@@ -40,10 +42,21 @@ pub struct Input {
 pub struct Translation {
     pub code: Function,
     pub inputs: Vec<Input>,
+    pub obligations: Vec<Obligation>,
+    pub domain: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct Obligation {
+    pub description: String,
+    pub condition: Expr,
 }
 
 impl Translation {
     pub fn into_total(self) -> Result<Function> {
+        if let Some(o) = self.obligations.first() {
+            bail!("requires a safety proof ({}), use assess", o.description);
+        }
         Ok(self.code)
     }
 }
@@ -51,6 +64,7 @@ impl Translation {
 struct ContextInputs {
     params: Vec<Input>,
     projections: RefCell<Vec<Input>>,
+    checks: RefCell<Vec<Obligation>>,
 }
 
 impl ContextInputs {
@@ -72,27 +86,32 @@ struct Lower<'a, 's> {
     stack: Vec<Entity<'a>>,
     budget: &'s Cell<usize>,
     inputs: &'s ContextInputs,
+    path: Expr,
+    object: Option<Record>,
 }
 
 impl<'a> Lower<'a, '_> {
-    fn receiver(&self, member: Entity<'a>, bases: &[Entity<'a>]) -> Result<()> {
-        let current = self.stack.last().context("missing receiver")?;
-        ensure!(
-            current.get_kind() == K::Method && !current.is_static_method(),
-            "no implicit object in this context"
-        );
-        ensure!(
-            matches!(bases, []) || matches!(bases, [base] if base.get_kind() == K::ThisExpr),
-            "expected the current object"
-        );
-        ensure!(
-            member.get_semantic_parent() == current.get_semantic_parent(),
-            "member of a different object or base class"
-        );
-        Ok(())
+    fn under(&self, test: Expr) -> Self {
+        Self {
+            stack: self.stack.clone(),
+            budget: self.budget,
+            inputs: self.inputs,
+            path: self.path.clone().both(test),
+            object: self.object.clone(),
+        }
     }
 
-    fn expression(&self, node: Entity<'a>, args: &[(Entity<'a>, Expr)]) -> Result<Expr> {
+    fn require(&self, condition: Expr, description: &str) {
+        let condition = Expr::branch(self.path.clone(), condition, Expr::lit(1, 1));
+        if condition != Expr::lit(1, 1) {
+            self.inputs.checks.borrow_mut().push(Obligation {
+                description: description.to_owned(),
+                condition,
+            });
+        }
+    }
+
+    fn expression(&self, node: Entity<'a>, args: &[(Entity<'a>, Data)]) -> Result<Expr> {
         let budget = self.budget.get();
         ensure!(budget > 0, "word expression is too large");
         self.budget.set(budget - 1);
@@ -130,26 +149,18 @@ impl<'a> Lower<'a, '_> {
         match (kind, children.as_slice()) {
             (K::MemberRefExpr, bases) => {
                 let field = node.get_reference().context("unresolved member")?;
-                self.receiver(field, bases)?;
-                ensure!(
-                    field.get_kind() == K::FieldDecl
-                        && !field.is_bit_field()
-                        && !field.is_mutable(),
-                    "expected a non-mutable data member without a bit-field"
-                );
-                ensure!(
-                    width(field.get_type().context("missing field type")?)? == n,
-                    "field type changed"
-                );
-                let name = field
-                    .get_name()
-                    .filter(|v| !v.is_empty())
-                    .context("anonymous member")?;
-                self.inputs.read(format!("this->{name}"), n)
+                self.read_field(field, bases, args, n)
+            }
+            (K::ArraySubscriptExpr, [array, index]) => {
+                let Data::Array(xs) = data::lookup(*array, args)? else {
+                    bail!("expected an array with known bound")
+                };
+                ensure!(xs[0].bits == n, "element type mismatch");
+                self.element(xs, read(index)?)
             }
             (K::DeclRefExpr, _) => {
                 let r = node.get_reference().context("unresolved reference")?;
-                if let Some((_, x)) = args.iter().rev().find(|(a, _)| *a == r) {
+                if let Some((_, Data::Scalar(x))) = args.iter().rev().find(|(a, _)| *a == r) {
                     ensure!(x.bits == n, "inconsistent binding");
                     return Ok(x.clone());
                 }
@@ -216,7 +227,14 @@ impl<'a> Lower<'a, '_> {
                     .filter(|t| (lo..hi).contains(&t.get_location().get_file_location().offset))
                     .collect();
                 ensure!(ops.len() == 1, "ambiguous binary operator");
-                binary(&ops[0].get_spelling(), n, read(x)?, read(y)?).map_err(anyhow::Error::msg)
+                let op = ops[0].get_spelling();
+                let lhs = read(x)?;
+                let rhs = match op.as_str() {
+                    "&&" => self.under(lhs.clone()).expression(*y, args)?,
+                    "||" => self.under(lhs.clone().not_bit()).expression(*y, args)?,
+                    _ => read(y)?,
+                };
+                binary(&op, n, lhs, rhs).map_err(anyhow::Error::msg)
             }
             (K::UnaryOperator, [x]) => {
                 let tokens = node.get_range().context("no unary range")?.tokenize();
@@ -235,7 +253,9 @@ impl<'a> Lower<'a, '_> {
                 Ok(Expr::app(n, &format!("inv{n}"), vec![a]))
             }
             (K::ConditionalOperator, [c, x, y]) => {
-                let (c, x, y) = (read(c)?, read(x)?, read(y)?);
+                let c = read(c)?;
+                let x = self.under(c.clone()).expression(*x, args)?;
+                let y = self.under(c.clone().not_bit()).expression(*y, args)?;
                 ensure!(
                     c.bits == 1 && x.bits == n && y.bits == n,
                     "inconsistent conditional"
@@ -265,19 +285,20 @@ impl<'a> Lower<'a, '_> {
                         && self.stack.len() < 32,
                     "external, recursive or deep call"
                 );
-                if direct.get_kind() == K::MemberRefExpr {
-                    self.receiver(def, &direct.get_children())?;
+                let object = if direct.get_kind() == K::MemberRefExpr {
+                    Some(self.receiver(def, &direct.get_children(), args)?)
                 } else {
                     ensure!(
                         def.get_kind() != K::Method || def.is_static_method(),
                         "missing object"
                     );
-                }
+                    None
+                };
                 let actuals = node
                     .get_arguments()
                     .context("call arguments")?
                     .iter()
-                    .map(read)
+                    .map(|x| self.argument(*x, args))
                     .collect::<Result<Vec<_>>>()?;
                 let mut stack = self.stack.clone();
                 stack.push(def);
@@ -285,6 +306,8 @@ impl<'a> Lower<'a, '_> {
                     stack,
                     budget: self.budget,
                     inputs: self.inputs,
+                    path: self.path.clone(),
+                    object,
                 };
                 let body = inner.lower(def, actuals)?;
                 ensure!(body.bits == n, "call result width");
@@ -311,17 +334,7 @@ impl<'a> Lower<'a, '_> {
                                 ),
                             "expected an automatic local"
                         );
-                        let bits = width(item.get_type().context("variable type")?)?;
-                        let values = item
-                            .get_children()
-                            .into_iter()
-                            .filter(|x| x.get_kind() != K::TypeRef)
-                            .collect::<Vec<_>>();
-                        let [x] = values[..] else {
-                            bail!("expected one initializer")
-                        };
-                        let value = self.expression(x, &bindings)?;
-                        ensure!(bits == value.bits, "local width");
+                        let value = self.initialize(item, &bindings)?;
                         bindings.push((item, value));
                     }
                 }
@@ -340,8 +353,8 @@ impl<'a> Lower<'a, '_> {
                         _ => bail!("expected two terminating branches"),
                     };
                     let c = self.expression(cond, &bindings)?;
-                    let yes = self.block(&[yes], bindings.clone())?;
-                    let no = self.block(no, bindings)?;
+                    let yes = self.under(c.clone()).block(&[yes], bindings.clone())?;
+                    let no = self.under(c.clone().not_bit()).block(no, bindings)?;
                     ensure!(
                         c.bits == 1 && yes.bits == no.bits,
                         "inconsistent branch types"
@@ -354,7 +367,7 @@ impl<'a> Lower<'a, '_> {
         bail!("missing return")
     }
 
-    fn lower(&self, f: Entity<'a>, actuals: Vec<Expr>) -> Result<Expr> {
+    fn lower(&self, f: Entity<'a>, actuals: Vec<Data>) -> Result<Expr> {
         ensure!(!f.is_variadic(), "variadic function");
         if f.get_kind() == K::Method && !f.is_static_method() {
             let owner = f.get_semantic_parent().context("method without class")?;
@@ -379,10 +392,7 @@ impl<'a> Lower<'a, '_> {
         let args = f.get_arguments().context("missing arguments")?;
         ensure!(args.len() == actuals.len(), "call arity");
         for (a, x) in args.iter().zip(&actuals) {
-            ensure!(
-                width(a.get_type().context("missing parameter type")?)? == x.bits,
-                "argument type mismatch"
-            );
+            x.matches(a.get_type().context("missing parameter type")?)?;
         }
         let block = f
             .get_children()
@@ -408,26 +418,42 @@ pub fn analyze(f: Entity) -> Result<Translation> {
     );
     let mut params = Vec::new();
     let mut actuals = Vec::new();
+    let mut domain = Vec::new();
+    if f.get_kind() == K::Method && !f.is_static_method() {
+        domain.push(
+            "this denotes a live object with initialized fields and stable contents".to_string(),
+        );
+    }
     for p in f.get_arguments().context("missing formal arguments")? {
-        let bits = width(p.get_type().context("missing parameter type")?)?;
-        let path = p.get_name().unwrap_or_default();
-        actuals.push(Expr::arg(bits, params.len()));
-        params.push(Input { path, bits });
+        if p.get_type()
+            .is_some_and(|t| t.get_canonical_type().get_kind() == TypeKind::LValueReference)
+        {
+            domain.push(format!(
+                "{} denotes a live, initialized object with stable contents",
+                p.get_name().unwrap_or_default()
+            ));
+        }
+        actuals.push(data::parameter(p, &mut params)?);
+        ensure!(params.len() <= 128, "too many arguments");
     }
     let ctx = ContextInputs {
         params,
         projections: RefCell::new(vec![]),
+        checks: RefCell::new(vec![]),
     };
     let mut body = Lower {
         stack: vec![f],
         budget: &Cell::new(16384),
         inputs: &ctx,
+        path: Expr::lit(1, 1),
+        object: Some(Record::Entry("this->".into())),
     }
     .lower(f, actuals)?;
 
     // Keep the ABI independent of evaluation order. In particular exchanging
     // the operands of a subtraction must not also exchange their meanings.
     let mut inputs = ctx.params;
+    let mut obligations = ctx.checks.into_inner();
     let fields = ctx.projections.into_inner();
     if !fields.is_empty() {
         let mut sorted = fields.clone();
@@ -445,6 +471,9 @@ pub fn analyze(f: Entity) -> Result<Translation> {
             renaming.push(Expr::arg(item.bits, inputs.len() + index));
         }
         body = body.substitute(&renaming);
+        for o in &mut obligations {
+            o.condition = o.condition.substitute(&renaming);
+        }
         inputs.extend(sorted);
     }
     ensure!(
@@ -466,5 +495,10 @@ pub fn analyze(f: Entity) -> Result<Translation> {
         body,
         location: format!("{file}:{line}"),
     };
-    Ok(Translation { code, inputs })
+    Ok(Translation {
+        code,
+        inputs,
+        obligations,
+        domain,
+    })
 }

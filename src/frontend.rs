@@ -2,7 +2,6 @@
 //! which target branches and user macros Clang sees during typed extraction.
 use anyhow::{Context, Result, ensure};
 use clang::{Clang, Entity, EntityKind as K, Index, Unsaved, diagnostic::Severity};
-use lox::ir::Function;
 use std::{env, fs, path::Path, process::Command};
 
 pub const FLAGS: [&str; 2] = ["-std=c++23", "-O3"];
@@ -66,7 +65,7 @@ pub fn compile_in(
 }
 
 mod lower;
-pub use lower::{Translation, analyze};
+pub use lower::{Input, Obligation, Translation, analyze};
 
 fn find<'a>(scope: Entity<'a>, target: &str, found: &mut Vec<Entity<'a>>) {
     for child in scope
@@ -156,13 +155,6 @@ pub fn parse<T>(
         ensure!(d.get_severity() < Severity::Error, "Clang: {d}");
     }
     inspect(tu.get_entity(), &text)
-}
-
-pub fn extract(root: Entity<'_>, targets: &[String]) -> Result<Vec<Function>> {
-    select(root, targets)?
-        .into_iter()
-        .map(Translation::into_total)
-        .collect()
 }
 
 pub fn select(root: Entity<'_>, targets: &[String]) -> Result<Vec<Translation>> {

@@ -1,8 +1,10 @@
 //! Lox checks C++23 word functions with AnTT and compiles AnTT back to FTLC.
 mod arena;
 mod assess;
+mod circuit;
 mod claims;
 mod cpp;
+mod decision;
 mod frontend;
 mod outline;
 mod pluplu;
@@ -264,7 +266,7 @@ fn build(opt: &Options, dir: &Path, snapshot: Option<&claims::Snapshot>) -> Resu
         let bindings = models
             .iter()
             .zip(&targets)
-            .map(|(t, id)| json!({"symbol":id, "inputs":t.inputs}))
+            .map(|(t, id)| json!({"symbol":id, "inputs":t.inputs, "domain":t.domain}))
             .collect::<Vec<_>>();
         let functions = models
             .into_iter()

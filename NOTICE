@@ -13,3 +13,7 @@ Apache License, Version 2.0
 
 Lox uses libraries from https://github.com/querygraph/rats under
 Apache License 2.0. See editors/NOTICE for the editor and bundled tools.
+
+src/circuit.rs and src/Decision.antt adapt the Box decision procedure
+from querygraph/rox, box-antt, under Apache License 2.0.
+Copyright 2026 Alexy Khrabrov

@@ -1,0 +1,35 @@
+-- Adapted from querygraph/rox, box-antt/src/Bit.antt, 5b797d5.
+-- Copyright 2026 Alexy Khrabrov. Apache-2.0, see ../LICENSE.
+-- Prove reductions of binary decisions in Lox's Word library.
+from lox.Word use Bit, on, off, choose, Same, same
+
+abbrev pub sel : Bit → Bit → Bit → Bit
+sel x l h = choose x h l
+
+pub merge : (b y : Bit) → Same (sel b y y) y
+merge off y = same
+merge on y = same
+
+pub ident : (b : Bit) → Same b (sel b off on)
+ident off = same
+ident on = same
+
+pub progress : {c l h c' l' h' r : Bit} → Same c c' → Same l l' → Same h h' → Same (sel c' l' h') r → Same (sel c l h) r
+progress {c = c} {l = l} {h = h} p q s t = λ i. hcom 0 1 (sel (p i) (q i) (s i)) [ i = 0 ↦ _. sel c l h | i = 1 ↦ j. t j ]
+
+pub split : (c l h : Bit → Bit) (a b : Bit) → Same (sel (c off) (l off) (h off)) a → Same (sel (c on) (l on) (h on)) b → (x : Bit) → Same (sel (c x) (l x) (h x)) (sel x a b)
+split c l h a b p q off = p
+split c l h a b p q on = q
+
+-- An identical answer on both sides removes a test.
+pub agree : (c l h : Bit → Bit) (a : Bit) → Same (sel (c off) (l off) (h off)) a → Same (sel (c on) (l on) (h on)) a → (x : Bit) → Same (sel (c x) (l x) (h x)) a
+agree c l h a p q off = p
+agree c l h a p q on = q
+
+pub branch : (c : Bit) → Same (sel c off on) c
+branch off = same
+branch on = same
+
+pub assumeBit : (x : Bit) → Same (choose x x on) on
+assumeBit off = same
+assumeBit on = same

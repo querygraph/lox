@@ -13,6 +13,8 @@ use std::{fs, path::Path};
 
 pub struct Rule {
     pub spec: String,
+    pub definitions: Vec<Function>,
+    pub safety: Vec<frontend::Obligation>,
     pub expected: Expr,
     pub actual: Expr,
     pub guard: Option<Expr>,
@@ -34,7 +36,7 @@ fn checked_expression(text: &str) -> Result<&str> {
             && text.len() <= 4096
             && text
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_ \t()+-*/%~!?<>=|&^:,".contains(&c))
+                .all(|c| c.is_ascii_alphanumeric() || b"_ \t()+-*/%~!?<>=|&^:,[]".contains(&c))
             && !text.contains("//")
             && !text.contains("/*"),
         "expected one pure contract expression"
@@ -68,21 +70,53 @@ fn mentions(e: &Expr, i: usize) -> bool {
 pub fn inline(
     clang: &Clang,
     source: &Function,
-    params: &[String],
+    inputs: &[frontend::Input],
     rules: &[String],
 ) -> Result<Rule> {
-    let paths = params;
+    let paths = inputs.iter().map(|p| p.path.clone()).collect::<Vec<_>>();
     let mut params = Vec::new();
-    for path in paths {
+    let mut aliases = Vec::new();
+    let mut arrays = std::collections::BTreeMap::<String, (u8, Vec<String>)>::new();
+    for (i, path) in paths.iter().enumerate() {
+        ensure!(!path.starts_with("lox_input_"), "reserved contract alias");
+        let alias = format!("lox_input_{i}");
         if let Some(member) = path.strip_prefix("this->") {
             ensure!(
                 !paths.iter().any(|param| param == member),
                 "field shadows a parameter: {member}"
             );
             params.push(member.to_owned());
+        } else if let Some((array, index)) = path.split_once('[') {
+            let def = arrays
+                .entry(array.into())
+                .or_insert((inputs[i].bits, Vec::new()));
+            ensure!(
+                def.0 == inputs[i].bits && index == format!("{}]", def.1.len()),
+                "inconsistent array binding"
+            );
+            def.1.push(alias.clone());
+            params.push(alias);
+        } else if let Some((object, member)) = path.split_once('.') {
+            let pattern = Regex::new(&format!(
+                r"\b{}\s*\.\s*{}\b",
+                regex::escape(object),
+                regex::escape(member)
+            ))?;
+            aliases.push((pattern, alias.clone()));
+            params.push(alias);
         } else {
             params.push(path.clone());
         }
+    }
+    let mut locals = String::new();
+    for (array, (bits, values)) in arrays {
+        ensure!(array != "result", "reserved array name");
+        locals.push_str(&format!(
+            "{} {array}[{}] = {{ {} }}; ",
+            ctype(bits),
+            values.len(),
+            values.join(", ")
+        ));
     }
     ensure!(
         params.len() == source.inputs.len()
@@ -102,7 +136,11 @@ pub fn inline(
                 "contract reads an unavailable field"
             );
         }
-        let line = receiver.replace_all(line, "$1");
+        ensure!(!line.contains("lox_input_"), "reserved contract alias");
+        let mut line = receiver.replace_all(line, "$1").into_owned();
+        for (pattern, alias) in &aliases {
+            line = pattern.replace_all(&line, alias).into_owned();
+        }
         if let Some(x) = line.strip_prefix("requires ") {
             pre.push(format!("({})", checked_expression(x)?));
         } else if let Some(x) = line.strip_prefix("ensures ") {
@@ -131,26 +169,45 @@ pub fn inline(
         "using u32 = unsigned; using u64 = unsigned long long; using uint32_t = u32; using uint64_t = u64;\n",
     );
     if let Some(x) = &returns {
-        cpp.push_str(&format!("{ret} contract({sig}) {{ return ({x}); }}\n"));
+        cpp.push_str(&format!(
+            "{ret} contract({sig}) {{ {locals}return ({x}); }}\n"
+        ));
     } else {
         cpp.push_str(&format!(
-            "bool contract({sig}, {ret} result) {{ return {}; }}\n",
+            "bool contract({sig}, {ret} result) {{ {locals}return {}; }}\n",
             post.join(" && ")
         ));
     }
     let mut targets = vec!["contract".to_string()];
     if !pre.is_empty() {
         cpp.push_str(&format!(
-            "bool valid({sig}) {{ return {}; }}\n",
+            "bool valid({sig}) {{ {locals}return {}; }}\n",
             pre.join(" && ")
         ));
         targets.push("valid".into());
     }
-    let mut defs = frontend::parse(clang, &cpp, |root, _| frontend::extract(root, &targets))
+    let mut terms = frontend::parse(clang, &cpp, |root, _| frontend::select(root, &targets))
         .context("invalid rule")?;
-    let mut rule = defs.remove(0);
+    let spec = terms.remove(0);
+    let mut defs = terms
+        .into_iter()
+        .map(frontend::Translation::into_total)
+        .collect::<Result<Vec<_>>>()?;
+    let mut rule = spec.code;
+    let mut safety = spec.obligations;
     let guard = defs.first().map(|f| f.body.clone());
     let n = params.len();
+    let mut args = source
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(i, w)| Expr::arg(*w, i))
+        .collect::<Vec<_>>();
+    args.push(source.body.clone());
+    for check in &mut safety {
+        check.condition = check.condition.substitute(&args);
+        check.description = format!("contract: {}", check.description);
+    }
     let mut is_post = returns.is_none();
     if is_post
         && let Term::App(op, xs) = &rule.body.term
@@ -165,13 +222,6 @@ pub fn inline(
     }
     let (actual, expected) = if is_post {
         ensure!(mentions(&rule.body, n), "ensures does not mention result");
-        let mut args = source
-            .inputs
-            .iter()
-            .enumerate()
-            .map(|(i, w)| Expr::arg(*w, i))
-            .collect::<Vec<_>>();
-        args.push(source.body.clone());
         (rule.body.substitute(&args), Expr::lit(1, 1))
     } else {
         (source.body.clone(), rule.body.clone())
@@ -180,6 +230,8 @@ pub fn inline(
     defs.push(rule);
     Ok(Rule {
         spec: word::model(&defs),
+        definitions: defs,
+        safety,
         actual,
         expected,
         guard,
