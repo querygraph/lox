@@ -31,30 +31,9 @@ impl<'a> Lower<'a, '_> {
         let [value] = init[..] else {
             bail!("expected one constant initializer")
         };
-        let mut pending = vec![value];
-        while let Some(x) = pending.pop() {
-            ensure!(
-                matches!(
-                    x.get_kind(),
-                    K::IntegerLiteral
-                        | K::BoolLiteralExpr
-                        | K::CharacterLiteral
-                        | K::ParenExpr
-                        | K::TypeRef
-                        | K::NamespaceRef
-                        | K::UnexposedExpr
-                        | K::CStyleCastExpr
-                        | K::StaticCastExpr
-                        | K::FunctionalCastExpr
-                        | K::BinaryOperator
-                        | K::UnaryOperator
-                        | K::ConditionalOperator
-                        | K::DeclRefExpr
-                ),
-                "expected a constant arithmetic initializer"
-            );
-            pending.extend(x.get_children());
-        }
+        admit::shared(decl)?;
+        admit::arithmetic(value)?;
+        self.inputs.note(decl);
         // A reference in an initializer must pass these same checks in an
         // empty frame. Keep cycles and long chains out of the host stack.
         let depth = self.inputs.constant_depth.get();

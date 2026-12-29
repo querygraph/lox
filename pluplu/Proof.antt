@@ -25,7 +25,7 @@ left32 : (x : W32) → Same (or32 zero32 x) x
 left32 x = λ i. (left16 x.0 i, left16 x.1 i)
 
 pub proof_under : Goals.Goal_under
-proof_under row sub = λ i. (left32 sub i, row)
+proof_under row sub = λ i. (left32 sub i, row.0)
 
 pub proof_two : Goals.Goal_two
 proof_two a b = λ i. (left32 a i, b)

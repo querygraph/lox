@@ -83,18 +83,6 @@ pub(super) fn operator(node: Entity, x: Entity, y: Entity) -> Result<String> {
     Ok(ops[0].get_spelling())
 }
 
-fn local(item: Entity) -> Result<()> {
-    ensure!(
-        item.get_kind() == K::VarDecl
-            && matches!(
-                item.get_storage_class(),
-                Some(clang::StorageClass::None) | Some(clang::StorageClass::Auto)
-            ),
-        "expected an automatic local"
-    );
-    Ok(())
-}
-
 fn constant(x: Expr) -> Expr {
     match evaluate::run(&x, &[]) {
         Some(k) => Expr::lit(x.bits, k),
@@ -129,21 +117,16 @@ impl<'a> Lower<'a, '_> {
         let (lhs, op, rhs) = match (stmt.get_kind(), children.as_slice()) {
             (K::UnaryOperator, [x]) => {
                 let tokens = stmt.get_range().context("missing increment")?.tokenize();
-                let which = tokens
-                    .iter()
-                    .map(|t| t.get_spelling())
-                    .filter(|t| matches!(t.as_str(), "++" | "--"))
-                    .collect::<Vec<_>>();
-                ensure!(which.len() == 1, "only standalone increment or decrement");
-                (
-                    *x,
-                    if which[0] == "++" {
-                        "+".into()
-                    } else {
-                        "-".into()
-                    },
-                    Expr::lit(32, 1),
-                )
+                let text = tokens.iter().map(|t| t.get_spelling()).collect::<Vec<_>>();
+                let ends = [text.first(), text.last()];
+                let op = ["++", "--"]
+                    .into_iter()
+                    .find(|op| {
+                        text.iter().filter(|t| t.starts_with(op)).count() == 1
+                            && ends.into_iter().flatten().any(|t| t == op)
+                    })
+                    .context("only standalone increment or decrement")?;
+                (*x, op[..1].to_string(), Expr::lit(32, 1))
             }
             (K::BinaryOperator | K::CompoundAssignOperator, [x, y]) => {
                 let op = operator(stmt, *x, *y)?;
@@ -274,11 +257,8 @@ impl<'a> Lower<'a, '_> {
     }
 
     pub(super) fn block(&self, stmts: &[Entity<'a>], bindings: Bindings<'a>) -> Result<Expr> {
-        self.execute(
-            stmts.iter().rev().copied().map(Task::Do).collect(),
-            bindings,
-            0,
-        )
+        let tasks = stmts.iter().rev().copied().map(Task::Do).collect();
+        self.nested(|| self.execute(tasks, bindings, 0))
     }
 
     fn fork(
@@ -290,12 +270,9 @@ impl<'a> Lower<'a, '_> {
         depth: u16,
     ) -> Result<Expr> {
         ensure!(depth < 80, "too many symbolic branches");
-        let a = self
-            .under(c.clone())
-            .execute(yes, bindings.clone(), depth + 1)?;
-        let b = self
-            .under(c.clone().not_bit())
-            .execute(no, bindings, depth + 1)?;
+        let (left, right) = (self.under(c.clone()), self.under(c.clone().not_bit()));
+        let a = self.nested(|| left.execute(yes, bindings.clone(), depth + 1))?;
+        let b = self.nested(|| right.execute(no, bindings, depth + 1))?;
         ensure!(a.bits == b.bits, "inconsistent branch types");
         let result = Expr::branch(c, a, b);
         check_size(&result)?;
@@ -437,7 +414,7 @@ impl<'a> Lower<'a, '_> {
                 }
                 K::DeclStmt => {
                     for item in children {
-                        local(item)?;
+                        admit::local(item)?;
                         let value = self.initialize(item, &mut bindings)?;
                         if let Data::Scalar(x) = &value {
                             check_size(x)?;
@@ -463,15 +440,22 @@ impl<'a> Lower<'a, '_> {
                     return Ok(result);
                 }
                 K::IfStmt => {
-                    ensure!(
-                        matches!(children.len(), 2 | 3),
-                        "unsupported if initializer"
-                    );
+                    let [test, yes, ..] = children[..] else {
+                        bail!("expected a condition and a branch")
+                    };
+                    ensure!(children.len() <= 3, "unsupported if initializer");
+                    admit::header(stmt, test, test, yes)?;
                     let test = self.expression(children[0], &bindings)?;
                     ensure!(test.bits == 1, "non-Boolean condition");
                     let known = evaluate::run(&test, &[]);
+                    // Joining a loop update avoids exponential unrolling.
+                    // Outside loops preserve the branch around the continuation
+                    // so AnTT can reduce each arm against a branching spec.
                     if known.is_none()
                         && children.len() == 2
+                        && tasks
+                            .iter()
+                            .any(|t| matches!(t, Task::Range(_) | Task::Latch(_)))
                         && self.join_assignment(&test, children[1], &mut bindings)?
                     {
                         continue;
@@ -492,7 +476,8 @@ impl<'a> Lower<'a, '_> {
                     let [item, range, body] = children[..] else {
                         bail!("expected a range-based for without an initializer statement")
                     };
-                    local(item)?;
+                    admit::header(stmt, item, range, body)?;
+                    admit::local(item)?;
                     ensure!(
                         width(item.get_type().context("missing iteration type")?).is_ok(),
                         "range iteration requires a scalar value, not a reference"
@@ -518,14 +503,18 @@ impl<'a> Lower<'a, '_> {
                     let (test, step, body) = match (stmt.get_kind(), children.as_slice()) {
                         (K::ForStmt, [init, test, step, body]) => {
                             ensure!(init.get_kind() == K::DeclStmt, "expected for variable");
+                            admit::header(stmt, *init, *step, *body)?;
                             for item in init.get_children() {
-                                local(item)?;
+                                admit::local(item)?;
                                 let v = self.initialize(item, &mut bindings)?;
                                 bindings.push((item, v));
                             }
                             (*test, Some(*step), *body)
                         }
-                        (K::WhileStmt, [test, body]) => (*test, None, *body),
+                        (K::WhileStmt, [test, body]) => {
+                            admit::header(stmt, *test, *test, *body)?;
+                            (*test, None, *body)
+                        }
                         (K::DoStmt, [body, test]) => (*test, None, *body),
                         _ => bail!("expected a while, do or complete for loop"),
                     };

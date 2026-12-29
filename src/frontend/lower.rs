@@ -51,6 +51,7 @@ fn width(t: Type) -> Result<u8> {
     }
 }
 
+pub mod admit;
 mod constants;
 mod data;
 mod execute;
@@ -125,11 +126,13 @@ impl Translation {
     }
 }
 
-struct ContextInputs {
+struct ContextInputs<'a> {
+    used: RefCell<Vec<Entity<'a>>>,
     params: Vec<Input>,
     projections: RefCell<Vec<Input>>,
     returns: RefCell<state::Returns>,
     constant_depth: Cell<u8>,
+    nesting: Cell<usize>,
     checks: RefCell<Vec<Obligation>>,
     plan: Option<induction::Plan>,
     head: RefCell<Option<Vec<Expr>>>,
@@ -138,7 +141,14 @@ struct ContextInputs {
     instances: RefCell<std::collections::BTreeSet<String>>,
 }
 
-impl ContextInputs {
+impl<'a> ContextInputs<'a> {
+    fn note(&self, d: Entity<'a>) {
+        let mut used = self.used.borrow_mut();
+        if !used.contains(&d) {
+            used.push(d);
+        }
+    }
+
     fn read(&self, path: String, bits: u8, signed: bool) -> Result<Expr> {
         let mut fields = self.projections.borrow_mut();
         let index = if let Some(i) = fields.iter().position(|f| f.path == path) {
@@ -156,10 +166,13 @@ impl ContextInputs {
     }
 }
 
+/// Every level of the source takes a frame of the host stack.
+const NESTING: usize = 400;
+
 struct Lower<'a, 's> {
     stack: Vec<Entity<'a>>,
     budget: &'s Cell<usize>,
-    inputs: &'s ContextInputs,
+    inputs: &'s ContextInputs<'a>,
     path: Expr,
     object: Option<Record>,
 }
@@ -197,7 +210,20 @@ impl<'a> Lower<'a, '_> {
         Ok(result.value)
     }
 
+    fn nested<T>(&self, step: impl FnOnce() -> Result<T>) -> Result<T> {
+        let depth = self.inputs.nesting.get();
+        ensure!(depth < NESTING, "the body is nested too deeply");
+        self.inputs.nesting.set(depth + 1);
+        let result = step();
+        self.inputs.nesting.set(depth);
+        result
+    }
+
     fn expression(&self, node: Entity<'a>, args: &Bindings<'a>) -> Result<Expr> {
+        self.nested(|| self.value(node, args))
+    }
+
+    fn value(&self, node: Entity<'a>, args: &Bindings<'a>) -> Result<Expr> {
         let budget = self.budget.get();
         ensure!(budget > 0, "word expression is too large");
         self.budget.set(budget - 1);
@@ -205,16 +231,30 @@ impl<'a> Lower<'a, '_> {
         let t = node.get_type().context("expression without type")?;
         if kind == K::DeclRefExpr
             && let Some(r) = node.get_reference()
-            && let Some((v, _)) = r.get_enum_constant_value()
+            && let Some((extended, value)) = r.get_enum_constant_value()
         {
+            // libclang extends the sign even for an unsigned type. The
+            // conversion of an enumerator below fills with zeros.
             let bits = (t.get_sizeof().unwrap_or(0) * 8) as u8;
-            ensure!(word(bits) && v >= 0, "unsupported enum constant");
-            return Ok(Expr::lit(bits, v as u64));
+            let owner = r.get_semantic_parent().context("enumeration")?;
+            let base = owner.get_enum_underlying_type();
+            let base = base.context("enumeration type")?;
+            ensure!(
+                matches!(bits, 8 | 16 | 32 | 64) && (extended >= 0 || !signed(base)),
+                "unsupported enum constant"
+            );
+            self.inputs.note(owner);
+            return Ok(Expr::lit(bits, value));
         }
         if matches!(
             kind,
             K::IntegerLiteral | K::BoolLiteralExpr | K::CharacterLiteral
         ) {
+            ensure!(
+                kind != K::CharacterLiteral
+                    || matches!(t.get_kind(), TypeKind::CharS | TypeKind::CharU),
+                "expected one plain character"
+            );
             let value = match node.evaluate() {
                 Some(Value::UnsignedInteger(x)) => x,
                 Some(Value::SignedInteger(x)) => x as u64,
@@ -292,6 +332,7 @@ impl<'a> Lower<'a, '_> {
                     kind != K::UnexposedExpr || node.get_range() == x.get_range(),
                     "unrecognized conversion"
                 );
+                admit::conversion(node)?;
                 if n == 1
                     && x.get_type()
                         .is_some_and(|t| t.get_canonical_type().get_kind() == TypeKind::Pointer)
@@ -395,11 +436,13 @@ impl<'a> Lower<'a, '_> {
                     );
                     None
                 };
-                let actuals = node
-                    .get_arguments()
-                    .context("call arguments")?
-                    .iter()
-                    .map(|x| self.argument(*x, args))
+                let formals = def.get_arguments().context("missing arguments")?;
+                let values = node.get_arguments().context("call arguments")?;
+                ensure!(formals.len() == values.len(), "call arity");
+                let actuals = formals
+                    .into_iter()
+                    .zip(values)
+                    .map(|(p, x)| self.argument(p, x, args))
                     .collect::<Result<Vec<_>>>()?;
                 let mut stack = self.stack.clone();
                 if def.get_template().is_some() {
@@ -430,7 +473,8 @@ impl<'a> Lower<'a, '_> {
     }
 
     fn lower(&self, f: Entity<'a>, actuals: Vec<Data>) -> Result<Expr> {
-        ensure!(!f.is_variadic(), "variadic function");
+        admit::function(f)?;
+        self.inputs.note(f);
         if f.get_kind() == K::Method && !f.is_static_method() {
             let owner = f.get_semantic_parent().context("method without class")?;
             ensure!(
@@ -548,10 +592,12 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         ensure!(params.len() <= 128, "too many arguments");
     }
     let ctx = ContextInputs {
+        used: RefCell::new(vec![]),
         params,
         projections: RefCell::new(vec![]),
         returns: RefCell::new(state::Returns::default()),
         constant_depth: Cell::new(0),
+        nesting: Cell::new(0),
         checks: RefCell::new(vec![]),
         plan,
         head: RefCell::new(None),
@@ -567,6 +613,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         object: Some(Record::Entry("this->".into(), state::Fields::new())),
     }
     .lower(f, actuals)?;
+    admit::close(f.get_translation_unit().get_entity(), ctx.used.into_inner())?;
 
     // Keep the ABI independent of evaluation order. In particular exchanging
     // the operands of a subtraction must not also exchange their meanings.

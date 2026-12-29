@@ -376,7 +376,13 @@ impl<'a> Lower<'a, '_> {
             let [x] = p.get_children()[..] else {
                 bail!("missing addressed word")
             };
-            return self.address_of(x, frame);
+            let address = self.address_of(x, frame)?;
+            // Taking the address does not erase the lvalue's evaluation.
+            // In particular &*p still requires a valid indirection.
+            if !matches!(address, Address::Stack(i, g) if frame.generations.get(i) == Some(&g)) {
+                self.check_address(frame, address);
+            }
+            return Ok(address);
         }
         if unique_call(p, "get") {
             return self.owner(p, frame);
@@ -433,7 +439,37 @@ impl<'a> Lower<'a, '_> {
             return Ok(Some(Data::Raw(self.pointer_value(init, frame)?)));
         }
         if t.get_kind() == TypeKind::LValueReference {
-            width(t.get_pointee_type().context("unknown reference type")?)?;
+            let referent = t
+                .get_pointee_type()
+                .context("unknown reference type")?
+                .get_canonical_type();
+            let bits = width(referent)?;
+            let source = data::peel(init)?;
+            let source_type = source
+                .get_type()
+                .context("untyped initializer")?
+                .get_canonical_type();
+            // A converted scalar and a scalar prvalue have their own
+            // lifetime-extended storage. The const local slot itself can
+            // represent it, including when its address is later observed.
+            let temporary = source_type.get_kind() != referent.get_kind()
+                || match source.get_kind() {
+                    K::IntegerLiteral
+                    | K::BoolLiteralExpr
+                    | K::CharacterLiteral
+                    | K::BinaryOperator => true,
+                    K::UnaryOperator => !token(source, "*"),
+                    K::CallExpr => source
+                        .get_reference()
+                        .and_then(|f| f.get_result_type())
+                        .is_some_and(|t| width(t).is_ok()),
+                    _ => false,
+                };
+            if referent.is_const_qualified() && temporary {
+                let value = self.expression(init, frame)?;
+                ensure!(value.bits == bits, "reference initializer width");
+                return Ok(Some(Data::Scalar(value)));
+            }
             let addr = self.address_of(init, frame)?;
             self.check_address(frame, addr);
             return Ok(Some(Data::Reference(addr)));

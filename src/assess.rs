@@ -477,7 +477,7 @@ pub fn portable(file: &str, rows: &[Value]) -> Value {
 fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
     let clang = Clang::new().map_err(anyhow::Error::msg)?;
     let ftlc = compiler(opt)?;
-    frontend::check_platform(&ftlc)?;
+    frontend::check_platform(&clang, &ftlc)?;
     let version = String::from_utf8(frontend::output(Command::new(&ftlc).arg("--version"))?)?;
     let source = fs::read_to_string(path)?;
     let filename = path

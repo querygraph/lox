@@ -36,7 +36,7 @@ include the following examples.
 | `node_lbr` | Extract bits 8 through 31 |
 | `node_sup` | Extract bits 9 through 31, omitting the copy flag |
 | `if_flag` | Return the supplied value exactly when the mask intersects the word, otherwise return zero |
-| `FK::under` | Preserve the row in the high half and the substitution in the low half |
+| `FK::under` | Put the low half of a 64-bit row in the high half and the substitution in the low half |
 | `pair_key` in each kernel | Pack the smaller ID high and the larger ID low |
 | `Tier::used` | Subtract the first offset from the next offset modulo 2³² |
 | `FK::steps_in_all` | Take the smaller of the two step budgets |
@@ -188,6 +188,14 @@ receiver is valid throughout the call.
 
 Const references bind initialized, stable values. A scalar, a field of a
 record and each element of a fixed array have distinct names in the model.
+For [local references](tests/cpp/references.cpp), a direct binding observes
+later writes through the original name. An integral conversion or a scalar
+arithmetic result can create a [temporary](https://eel.is/c++draft/dcl.init.ref)
+whose [lifetime](https://eel.is/c++draft/class.temporary) lasts until the
+reference leaves scope. Lox checks [indirection](https://eel.is/c++draft/expr.unary.op)
+even when an expression immediately takes the address of the result.
+Static and thread-local storage inside functions and local declaration
+attributes are outside the fragment.
 Local aggregates and field-wise constructors must initialize all members.
 Each constructor reads the new object's already initialized fields in
 [declaration order](https://eel.is/c++draft/class.base.init). A read of
@@ -209,6 +217,25 @@ and asks both AnTT kernels to reduce that same obligation at those inputs to
 false. The report records this under `witness_evidence`, separately from
 `evidence` for a successful universal proof. If replay fails the result is
 inconclusive.
+
+### Declarations and names from headers
+
+Lox translates a body one expression at a time. A property of a
+declaration that it never asks about would vanish from the model. So it
+refuses every attribute, storage class, calling convention and pragma that
+it does not know, also on the functions and constants that a body uses.
+Assembly at file scope, and a directive or label in an assembly statement,
+can redefine any symbol, so one of these anywhere in the unit stops the
+translation. The [admission tests](tests/admission.rs) have a refused
+source for each kind.
+
+FTLC leaves system headers in its output as includes, and libclang reads
+the headers of the host for them. A name can mean something else there. For
+example, `MAP_ANON` is 4096 on macOS and 32 for FTLC. Lox accepts the
+fixed-width integers and their `_MAX` limits, `size_t`, `ptrdiff_t`,
+`intptr_t`, `uintptr_t` and `SIZE_MAX`, and both compilers confirm their
+meaning before each run. Any other type, macro or constant from a system
+header stops the translation.
 
 ### Receiver postconditions
 
@@ -298,9 +325,11 @@ an open proof with a state witness. This mode requires scalar declarations
 before the loop, a single back edge and a final return expression.
 
 Scalar values are Booleans and signed or unsigned 8-, 16-, 32- and 64-bit
-integers. Lox reads the promotions and conversions from Clang. The word
-library models narrowing, sign extension, comparisons, bitwise operations,
-variable shifts, addition, subtraction, multiplication, quotient and remainder.
+integers. Enumerators are constants, except negative ones. Variables of an
+enumeration type are unsupported. Lox reads the promotions and conversions
+from Clang. The word library models narrowing, sign extension, comparisons,
+bitwise operations, variable shifts, addition, subtraction, multiplication,
+quotient and remainder.
 For C++23 the count of a [shift](https://eel.is/c++draft/expr.shift) must be
 in range. A signed right shift rounds down. Signed arithmetic must fit and
 [division and remainder](https://eel.is/c++draft/expr.mul) require a nonzero
@@ -436,12 +465,12 @@ signature and expanded body. A file inventory follows editor locations and
 takes inline loop and concurrency annotations into account. Coverage measures
 translation, independent of whether a contract is present or provable.
 
-On the Apple silicon FTLC build of PluPlu `97618d1`, 20 units contained
-1,307 definitions. The inventory found 46 word bodies, eight conditional
-ones, three for safety only, four state transitions and 1,246 outside the
-fragment. Three of the
-word bodies are platform-dependent branches. The portable project profile
-checks the other 43. These counts can change with the compiler target and checkout.
+On the Apple silicon FTLC build of PluPlu `72dc8cb`, 20 units contained
+1,320 definitions. The inventory found 49 word bodies, eight conditional
+ones, three for safety only, four state transitions and 1,256 outside the
+fragment. Five of the word bodies are platform-dependent branches. The portable
+project profile checks 43 others. These counts can change with the compiler
+target and checkout.
 
 The live regression also checks the original definitions of `FK::skipped`,
 `Worker::hexval` and `lit_mask` for safety, and a case-folding specification
@@ -459,6 +488,23 @@ The executable AnTT subset uses single-clause `abbrev pub` definitions with
 `lox.Word`, pairs, projections and earlier definitions. Products put the low
 half first. See `lox model` for executable syntax. The companion proof is
 ordinary AnTT and is never compiled into the native unit.
+
+### Compare models with compiled code
+
+The kernels check a model. No proof covers the step from the C++ source to
+that model, so the tests look for mistakes there. They build the original
+source [twice](tests/compiled/program.rs), with FTLC at `-O3` and with
+Clang's address and undefined behavior sanitizers. Both programs run on edge
+cases and random inputs, and each answer must be the one the model gives.
+Inputs that violate a safety condition go to the second program only, where
+a sanitizer has to stop the call.
+
+The comparison covers the proved [feature examples](tests/features.rs), the
+client theorems about PluPlu and its 43 selected definitions. A
+[separate test](src/random.rs) writes C++ functions of its own. Set
+`LOX_SEED` for others and `LOX_BATCHES` for more than the usual four batches
+of 250. Agreement on some inputs is evidence for a translation. It proves
+nothing about the other inputs.
 
 ## Rust and Rattle
 
@@ -484,7 +530,7 @@ the replay. The parser stays in Lox.
 | `make lox-rox` | Safety, absence of panics, termination and every `//@` rule in the three Rats crates and the Lox signed arithmetic, lifetime and synchronization predicates |
 | `make lox-rattle` | Everything in `lox-prove` plus the shared compatibility probes, recorded in `target/rattle.json` |
 | `make lox-den` | The four package proofs and a standalone Rats script fetched from a signed Den |
-| `make lox-features` | Exercise C++ examples and failing edits with FTLC and both AnTT kernels |
+| `make lox-features` | Exercise C++ examples and failing edits with FTLC and both AnTT kernels, and compare proved examples and random functions with their compiled code |
 
 The live bridge compares FTLC units byte for byte with direct builds, runs
 two generated implementations on 65,536 inputs each, and checks rejection
@@ -593,7 +639,8 @@ FTLC compiles the original code. Lox compares FTLC preprocessing before and
 after compilation, then reads the typed expressions with libclang. FTLC
 leaves built-in headers as includes. On ARM, Lox removes the unused x86
 intrinsics include from the Clang input. This adapter, agreement of the
-two compilers, word semantics and native code generation are trusted.
+two compilers, the translation of typed expressions to words, word semantics
+and native code generation are trusted.
 
 AnTT checks equations between the extracted code and the specification.
 For AnTT input, Lox re-extracts the generated C++ and checks it against the

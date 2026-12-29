@@ -1,5 +1,7 @@
 //! Live tests with the real compiler, elaborator and both kernels.
-use serde_json::Value;
+mod compiled;
+
+use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{Seek, Write},
@@ -257,6 +259,67 @@ fn two_kernels_and_native_round_trip() {
     assert!(failure["error"].as_str().unwrap().contains("saved files"));
 }
 
+/// A member of a class template has no code of its own. Pick an instance.
+fn concrete(id: &mut Value) {
+    let name = id.as_str().unwrap();
+    *id = json!(name.replacen("Vec::", "Vec<unsigned>::", 1));
+}
+
+/// The proofs are about models. Run PluPlu's own functions beside them.
+#[test]
+#[ignore = "requires PluPlu, native FTLC, Clang and both AnTT kernels"]
+fn pluplu_helpers_match_their_compiled_code() {
+    let checkout = PathBuf::from(env::var_os("PLUPLU").unwrap())
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("checked");
+    let build = ["build", checkout.to_str().unwrap(), "--out", "checked"];
+    let report = lox(tmp.path(), &build, 0);
+    let text = fs::read_to_string(out.join("definitions.json")).unwrap();
+    let definitions: Vec<Value> = serde_json::from_str(&text).unwrap();
+    let functions = report["functions"].as_array().unwrap();
+    let mut compared = 0;
+    for unit in report["units"].as_array().unwrap() {
+        let source = Path::new(unit["source"].as_str().unwrap());
+        let file = json!(source.file_name().unwrap().to_str().unwrap());
+        let mut rows = vec![];
+        for binding in unit["bindings"].as_array().unwrap() {
+            let mut found = definitions.iter().filter(|d| {
+                d["name"] == binding["symbol"] && d["instances"].as_array().unwrap().contains(&file)
+            });
+            let d = found.next().unwrap();
+            assert!(found.next().is_none(), "{} is ambiguous", d["name"]);
+            let place = format!("{}:{}", d["file"].as_str().unwrap(), d["line"]);
+            let mut found = functions.iter().filter(|f| f["location"] == place.as_str());
+            let export = &found.next().unwrap()["name"];
+            assert!(found.next().is_none(), "two exports of {place}");
+            let mut row = json!({
+                "id": d["name"], "line": d["line"], "signature": d["signature"],
+                "verdict": "proved", "project": ".", "export": export,
+                "rule": {"contract": {"types": binding["inputs"], "rules": ["model"], "spec": ""}}
+            });
+            concrete(&mut row["id"]);
+            rows.push(row);
+        }
+        if !rows.is_empty() {
+            // The parallel loops in this unit use variables of others.
+            let others = if file == "check.cpp" {
+                ["base.cpp", "reader.cpp", "ref_dbg.cpp"]
+                    .map(|s| source.with_file_name(s).display().to_string())
+                    .to_vec()
+            } else {
+                vec![]
+            };
+            compiled::compare_with(&others, source, &rows, &out)
+                .unwrap_or_else(|e| panic!("{}: {e}", source.display()));
+            compared += rows.len();
+        }
+    }
+    assert_eq!(compared, functions.len());
+    assert_eq!(compared, 43);
+}
+
 #[test]
 #[ignore = "requires FTLC and AnTT"]
 fn mutations_fail_closed() {
@@ -395,6 +458,7 @@ int main() {
         .unwrap();
     assert!(status.success());
     assert!(Command::new(native).status().unwrap().success());
+    compiled::compare(&client, rows, &dir.join("good")).unwrap();
 
     fs::write(client, source.replacen("1431655765u", "1431655766u", 1)).unwrap();
     let bad = lox(
@@ -489,9 +553,12 @@ u64 locate(u64 key, u32 drop) { return FK::spot(key, drop); }
 //@ returns (p.native & (1u << o)) != 0u
 bool enabled(const Prelude &p, u32 o) { return p.op(o); }
 "#;
-    fs::write(dir.join("guarded.cpp"), source).unwrap();
-    let guarded = lox(dir, &["assess", "guarded.cpp"], 0);
+    let client = dir.join("guarded.cpp");
+    fs::write(&client, source).unwrap();
+    let guarded = lox(dir, &["assess", "guarded.cpp", "--out", "guarded"], 0);
     assert_eq!(guarded["functions"][1]["scope"], "result_and_safety");
+    let rows = guarded["functions"].as_array().unwrap();
+    compiled::compare(&client, rows, &dir.join("guarded")).unwrap();
 
     // The implementation dispatches on three ASCII ranges. The independent
     // result rule folds case and handles the decimal digits separately.
@@ -500,12 +567,15 @@ bool enabled(const Prelude &p, u32 o) { return p.op(o); }
 //@ returns (c >= 48 && c <= 57) ? c - 48 : ((c | 32) >= 97 && (c | 32) <= 102) ? (c | 32) - 87 : -1
 int digit(unsigned char c) { return Worker::hexval(c); }
 "#;
-    fs::write(dir.join("digits.cpp"), &digits).unwrap();
-    let ok = lox(dir, &["assess", "digits.cpp"], 0);
+    let client = dir.join("digits.cpp");
+    fs::write(&client, &digits).unwrap();
+    let ok = lox(dir, &["assess", "digits.cpp", "--out", "digits"], 0);
     assert_eq!(
         ok["functions"][0]["rule"]["contract"]["inputs"],
         serde_json::json!([8])
     );
+    let rows = ok["functions"].as_array().unwrap();
+    compiled::compare(&client, rows, &dir.join("digits")).unwrap();
     fs::write(dir.join("digits.cpp"), digits.replace("- 87", "- 86")).unwrap();
     let off = lox(dir, &["assess", "digits.cpp"], 1);
     let r = &off["functions"][0];
@@ -575,12 +645,13 @@ fn real_budget_transitions_and_vector_clear() {
             ][..],
         ),
     ] {
-        let mut opts = vec!["assess", file];
+        let out = file.replace('.', "-");
+        let mut opts = vec!["assess", file, "--out", &out];
         for name in names {
             opts.extend(["--only", name]);
         }
         let good = lox(dir, &opts, 0);
-        let rows = good["functions"].as_array().unwrap();
+        let mut rows = good["functions"].as_array().unwrap().clone();
         assert_eq!(rows.len(), names.len());
         for name in names {
             let row = rows.iter().find(|r| r["id"] == *name).unwrap();
@@ -591,6 +662,10 @@ fn real_budget_transitions_and_vector_clear() {
                 serde_json::json!(["new", "proved"])
             );
         }
+        for row in &mut rows {
+            concrete(&mut row["id"]);
+        }
+        compiled::compare(&dir.join("case.cpp"), &rows, &dir.join(&out)).unwrap();
     }
     let bad = probe.replace("limit < MOST", "limit <= MOST");
     assert_ne!(probe, bad);
@@ -691,6 +766,8 @@ fn reader_links_round_trip_with_a_six_bit_mark() {
             .success()
     );
     assert!(Command::new(dir.join("check")).status().unwrap().success());
+    let headers = [format!("-I{}", src.display())];
+    compiled::compare_with(&headers, &dir.join("links.cpp"), rows, &dir.join("proof")).unwrap();
     fs::write(
         dir.join("links.cpp"),
         source.replacen("mark < 64u", "mark <= 64u", 1),
@@ -811,6 +888,7 @@ fn order_maximum_reduces_initializer_lists_and_checks_the_live_prefix() {
             serde_json::json!(["new", "proved"])
         );
     }
+    compiled::compare(&dir.join("calls.cpp"), rows, &dir.join("calls")).unwrap();
 
     // Replace the last input in the *caller*. A distinguishing assignment
     // must put c strictly above both a and b, even when they are equal.

@@ -1,5 +1,7 @@
 //! End-to-end feature tests use FTLC on the original source, libclang for
 //! typed extraction and both AnTT kernels for every successful assessment.
+mod compiled;
+
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command};
 
@@ -69,7 +71,15 @@ fn assess(text: &str, name: &str, want: &str) -> Value {
         );
         assert!(log.contains(proof["claim"].as_str().unwrap()));
     }
+    if want == "proved" && r.get("concurrency").is_none() {
+        same_as_compiled(tmp.path(), rows);
+    }
     r.clone()
+}
+
+fn same_as_compiled(dir: &Path, rows: &[Value]) {
+    let file = dir.join("case.cpp");
+    compiled::compare(&file, rows, &dir.join("check")).unwrap_or_else(|e| panic!("{e}"));
 }
 
 #[test]
@@ -345,6 +355,7 @@ fn group(dir: &Path, source: &str, names: &[&str]) -> Value {
         assert_eq!(row["verdict"], "proved");
         assert_eq!(row["evidence"]["kernels"], json!(["new", "proved"]));
     }
+    same_as_compiled(dir, rows);
     data
 }
 
@@ -1216,7 +1227,8 @@ fn guarded_assignment_joins_only_the_updated_value_and_guards_the_rhs() {
 unsigned choose(unsigned k, unsigned fallback) {
     unsigned m = fallback;
     const unsigned& alias = m;
-    if (k < 32u) m = 1u << k;
+    for (unsigned i = 0u; i < 1u; ++i)
+        if (k < 32u) m = 1u << k;
     return alias;
 }
 "#;
@@ -1232,5 +1244,131 @@ unsigned choose(unsigned k, unsigned fallback) {
             .as_str()
             .unwrap()
             .contains("shift")
+    );
+}
+
+#[test]
+#[ignore = "requires native FTLC and AnTT"]
+fn reference_binding_distinguishes_temporary_storage_and_live_aliases() {
+    let tmp = tempfile::tempdir().unwrap();
+    let example = include_str!("cpp/references.cpp");
+    group(
+        tmp.path(),
+        example,
+        &["snapshot", "direct", "additive", "widened"],
+    );
+    native(tmp.path());
+    let r = assess(
+        &example.replace("snapshot(int value)", "snapshot(unsigned value)"),
+        "snapshot",
+        "refuted",
+    );
+    assert_eq!(r["example"]["result"], 42);
+    assert_ne!(r["example"]["expected"], 42);
+    for (stmt, reason) in [
+        (
+            "const unsigned *p = nullptr; { const unsigned& copy = x + 1u; p = &copy; } return *p;",
+            "outside the lifetime",
+        ),
+        (
+            "unsigned *p = nullptr; auto q = &*p; return x;",
+            "null pointer",
+        ),
+        (
+            "unsigned *p = new unsigned(x); delete p; auto q = &*p; return x;",
+            "after deallocation",
+        ),
+    ] {
+        let src = format!("//@ safe\nunsigned f(unsigned x) {{ {stmt} }}\n");
+        let bad = assess(&src, "f", "refuted");
+        assert!(
+            bad["example"]["violated"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires FTLC"]
+fn persistent_storage_and_unmodeled_scope_exit_actions_are_not_automatic_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = r#"
+void clean(unsigned*);
+unsigned calls() { thread_local unsigned x = 0; ++x; return x; }
+unsigned retained() { static unsigned x = 0; ++x; return x; }
+unsigned hook(unsigned x) {
+    __attribute__((cleanup(clean))) unsigned y = x;
+    return y;
+}
+"#;
+    fs::write(tmp.path().join("case.cpp"), src).unwrap();
+    for (name, reason) in [
+        ("calls", "automatic local"),
+        ("retained", "automatic local"),
+        ("hook", "cleanup"),
+    ] {
+        let data = run(tmp.path(), &["coverage", "case.cpp", "--only", name], 0);
+        let row = &data["rows"][0];
+        assert_eq!(row["model"], "unsupported", "{row}");
+        assert!(
+            row["word_error"].as_str().unwrap().contains(reason),
+            "{row}"
+        );
+        run(tmp.path(), &["model", "case.cpp", "--only", name], 2);
+    }
+}
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn attributes_that_change_a_return_are_not_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let refused = r#"
+[[noreturn]] unsigned never(unsigned x) { return x; }
+__attribute__((noreturn)) unsigned gnu(unsigned x) { return x; }
+[[noreturn]] unsigned earlier(unsigned x);
+unsigned earlier(unsigned x) { return x; }
+unsigned caller(unsigned x) { return never(x); }
+struct Cell {
+    unsigned n;
+    [[noreturn]] unsigned get() const { return n; }
+};
+struct Box {
+    unsigned n;
+    [[noreturn]] Box(unsigned x) : n(x) {}
+};
+unsigned built(unsigned x) { Box b(x); return b.n; }
+__attribute__((weak)) unsigned replaceable(unsigned x) { return x; }
+"#;
+    fs::write(tmp.path().join("case.cpp"), refused).unwrap();
+    for (name, reason) in [
+        ("never", "noreturn"),
+        ("gnu", "noreturn"),
+        ("earlier", "noreturn"),
+        ("caller", "noreturn"),
+        ("Cell::get", "noreturn"),
+        ("built", "noreturn"),
+        ("replaceable", "weak"),
+    ] {
+        let data = run(tmp.path(), &["coverage", "case.cpp", "--only", name], 0);
+        let row = &data["rows"][0];
+        assert_eq!(row["model"], "unsupported", "{row}");
+        assert!(
+            row["word_error"].as_str().unwrap().contains(reason),
+            "{row}"
+        );
+    }
+    // A safety claim must not bypass the check either.
+    assess(
+        "//@ safe\n[[noreturn]] void f(unsigned x) { unsigned y = x; }\n",
+        "f",
+        "unknown",
+    );
+    assess(
+        "//@ returns x\n[[nodiscard, gnu::always_inline]] inline unsigned f([[maybe_unused]] unsigned x) { return x; }\n",
+        "f",
+        "proved",
     );
 }

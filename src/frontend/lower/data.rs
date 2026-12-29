@@ -151,10 +151,7 @@ impl Data {
 }
 
 pub(super) fn field_name(field: Entity) -> Result<String> {
-    ensure!(
-        field.get_kind() == K::FieldDecl && !field.is_bit_field() && !field.is_mutable(),
-        "expected a non-mutable data member without a bit-field"
-    );
+    admit::field(field)?;
     field
         .get_name()
         .filter(|v| !v.is_empty())
@@ -217,6 +214,7 @@ impl<'a> Lower<'a, '_> {
         let bases = node.get_children();
         let field = node.get_reference().context("unresolved field")?;
         let name = field_name(field)?;
+        self.inputs.note(field);
         if bases.is_empty() || matches!(&bases[..], [x] if x.get_kind() == K::ThisExpr) {
             ensure!(
                 self.stack.len() == 1 && state::writable(self.stack[0]),
@@ -252,6 +250,7 @@ impl<'a> Lower<'a, '_> {
     ) -> Result<Expr> {
         let record = self.receiver(field, bases, args)?;
         let name = field_name(field)?;
+        self.inputs.note(field);
         ensure!(
             width(field.get_type().context("missing field type")?)? == bits,
             "field type changed"
@@ -276,12 +275,28 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
-    pub(super) fn argument(&self, e: Entity<'a>, args: &Bindings<'a>) -> Result<Data> {
+    pub(super) fn argument(
+        &self,
+        formal: Entity<'a>,
+        e: Entity<'a>,
+        args: &Bindings<'a>,
+    ) -> Result<Data> {
         let t = e.get_type().context("argument type")?.get_canonical_type();
         if let Some(seq) = self.list_argument(e, args)? {
             return Ok(Data::Sequence(seq));
         }
         if matches!(t.get_kind(), TypeKind::ConstantArray | TypeKind::Record) {
+            // A derived object binds to a reference to its base, whose
+            // fields can have the same names.
+            let record = |x: Entity<'a>| -> Result<Option<Entity<'a>>> {
+                Ok(canonical(x.get_type().context("record type")?)?
+                    .get_declaration()
+                    .map(|d| d.get_canonical_entity()))
+            };
+            ensure!(
+                record(peel(e)?)? == record(formal)?,
+                "conversion to a different record"
+            );
             return Ok(lookup(e, args)?.clone());
         }
         Ok(Data::Scalar(self.expression(e, args)?))
@@ -335,10 +350,12 @@ impl<'a> Lower<'a, '_> {
             .collect::<Vec<_>>();
         if t.get_kind() == TypeKind::ConstantArray {
             let (n, bits) = array_type(t)?;
-            let init = values
-                .last()
-                .filter(|e| e.get_kind() == K::InitListExpr)
-                .context("expected initialized array")?;
+            // A temporary in an initializer wraps the whole list.
+            let init = peel(*values.last().context("expected initialized array")?)?;
+            ensure!(
+                init.get_kind() == K::InitListExpr,
+                "expected initialized array"
+            );
             let mut xs = Vec::new();
             for elem in init.get_children() {
                 ensure!(elem.is_expression(), "unsupported array initializer");
@@ -368,7 +385,7 @@ impl<'a> Lower<'a, '_> {
             return Ok(pointer);
         }
         if t.get_kind() == TypeKind::Record {
-            return self.record(t, init, args);
+            return self.record(t, peel(init)?, args);
         }
         let bits = width(t)?;
         let value = self.expression(init, args)?;
@@ -393,6 +410,7 @@ impl<'a> Lower<'a, '_> {
         ensure!(fields.len() <= CAP, "too many fields in a local record");
         let entry = |field: Entity<'a>, value: Expr, sign: bool| -> Result<(String, Expr)> {
             let name = field_name(field)?;
+            self.inputs.note(field);
             let bits = width(field.get_type().context("unknown field type")?)?;
             Ok((name, cast(bits, sign, value)))
         };
@@ -427,6 +445,8 @@ impl<'a> Lower<'a, '_> {
                         && self.stack.len() < 32,
                     "unsupported constructor"
                 );
+                admit::function(ctor)?;
+                self.inputs.note(ctor);
                 let inputs = ctor
                     .get_arguments()
                     .context("missing constructor parameters")?;
@@ -436,7 +456,7 @@ impl<'a> Lower<'a, '_> {
                 ensure!(inputs.len() == values.len(), "constructor arity");
                 let mut bound = Bindings::default();
                 for (arg, value) in inputs.into_iter().zip(values) {
-                    let x = self.argument(value, args)?;
+                    let x = self.argument(arg, value, args)?;
                     x.matches(arg.get_type().context("argument type")?)?;
                     bound.push((arg, x));
                 }

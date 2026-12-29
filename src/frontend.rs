@@ -66,7 +66,7 @@ pub fn compile_in(
 
 mod lower;
 pub use lower::{
-    Input, Obligation, Translation, analyze, for_rules, instance, inventory, standard_class,
+    Input, Obligation, Translation, admit, analyze, for_rules, instance, inventory, standard_class,
 };
 
 fn find<'a>(scope: Entity<'a>, target: &str, found: &mut Vec<Entity<'a>>) {
@@ -93,20 +93,25 @@ fn find<'a>(scope: Entity<'a>, target: &str, found: &mut Vec<Entity<'a>>) {
     }
 }
 
-/// FTLC's built-in POSIX headers can provide macros absent from the host
-/// SDK. Ask FTLC to validate the compatibility values, without executing
-/// anything from a translation unit or the project being checked.
-pub fn check_platform(ftlc: &Path) -> Result<()> {
+/// Ask both compilers to confirm the header names and type widths the
+/// translator relies on, without executing anything from a translation
+/// unit or the project being checked. FTLC's built-in POSIX headers can
+/// also provide macros absent from the host SDK.
+pub fn check_platform(clang: &Clang, ftlc: &Path) -> Result<()> {
+    let mut text = admit::platform();
     if cfg!(target_os = "macos") {
-        let mut file = tempfile::NamedTempFile::new()?;
-        std::io::Write::write_all(&mut file, b"#include <fcntl.h>\n#include <sys/mman.h>\nstatic_assert(O_DIRECT == 65536 && MADV_HUGEPAGE == 14);\n")?;
-        output(
-            Command::new(ftlc)
-                .args(FLAGS)
-                .args(["-fsyntax-only", "-x", "c++", "-"])
-                .stdin(file.reopen()?),
-        )?;
+        text += "#include <fcntl.h>\n#include <sys/mman.h>\nstatic_assert(O_DIRECT == 65536 && MADV_HUGEPAGE == 14);\n";
     }
+    parse(clang, &text, |_, _| Ok(())).context("Clang does not confirm the platform")?;
+    let mut file = tempfile::NamedTempFile::new()?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
+    output(
+        Command::new(ftlc)
+            .args(FLAGS)
+            .args(["-fsyntax-only", "-x", "c++", "-"])
+            .stdin(file.reopen()?),
+    )
+    .context("FTLC does not confirm the platform")?;
     Ok(())
 }
 
@@ -115,6 +120,8 @@ pub fn flags() -> Result<Vec<String>> {
     let resource = String::from_utf8(output(Command::new(driver).arg("-print-resource-dir"))?)?;
     let mut flags = vec![
         "-std=c++23".to_string(),
+        // The parser has a small stack.
+        "-fbracket-depth=256".into(),
         "-resource-dir".into(),
         resource.trim().to_string(),
     ];
@@ -145,11 +152,17 @@ pub fn parse<T>(
     } else {
         text.to_string()
     };
+    // libclang takes C strings. It would not see the rest of the text.
+    ensure!(!text.contains('\0'), "NUL character in the source");
     let index = Index::new(clang, false, false);
     let file = Unsaved::new("lox.cpp", &text);
+    // Macros left in the text come from system headers. Compilers attach
+    // attributes the source does not show.
     let tu = index
         .parser("lox.cpp")
         .arguments(&flags)
+        .detailed_preprocessing_record(true)
+        .visit_implicit_attributes(true)
         .unsaved(&[file])
         .parse()
         .context("Clang parse failed")?;

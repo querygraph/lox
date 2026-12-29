@@ -2,7 +2,7 @@ from lox.Word use W32, W64, zero4, zero8, zero16, zero32, and32, nz32, lt32, lt6
 from lox.Word use inv1, and1, ones32
 from lox.Word use shl32_2, shl64_32, shr64_4, sub64, or64, lit64_2000,
   lit32_3f, lit32_8f, lit32_2000000, lit32_3ffffff, lit32_4000000
-from lox.Word use xor32, xor64, or32, and64, low, udiv32, udiv64, shr32_2, shr32_8, shr32_16, shl32_4, shr64_8, shr64_16
+from lox.Word use xor32, xor64, or32, and64, udiv32, udiv64, shr32_2, shr32_8, shr32_16, shl32_4, shr64_8, shr64_16
 from lox.Word use lit32_2, lit32_f, lit32_3fffffff, lit32_80000000, lit32_9e3779b1
 from lox.Word use lit64_a, lit64_10, lit64_14, lit64_28, lit64_ff000000ff, lit64_f424000000064, lit64_271000000001, lit64_d6e8feb86659fd93, lit64_7f4a7c159e3779b9
 from lox.Word use Bit, eq32, or1, add32, add64, sub32, mul32, mul64, wide, shr32_4, shr64_32,
@@ -23,9 +23,10 @@ node_sup w = shr32_1 (node_lbr w)
 abbrev pub if_flag : W32 → W32 → W32 → W32
 if_flag w mask x = choose (nz32 (and32 w mask)) x zero32
 
--- A cache hit must preserve both inputs. The low half comes first.
-abbrev pub under : W32 → W32 → W64
-under row sub = (sub, row)
+-- A cache hit must preserve both inputs. The low half comes first. A row
+-- arrives in 64 bits, of which the key keeps the low half.
+abbrev pub under : W64 → W32 → W64
+under row sub = (sub, row.0)
 
 -- A two-component application key keeps its first input in the low half.
 abbrev pub two : W32 → W32 → W64

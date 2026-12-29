@@ -19,7 +19,7 @@ int main() {
     if (if_flag(x, y, i) != ((x & y) ? i : 0) || if_flag(x, 0, y) != 0) return 2;
     if (under(x, y) != xy || pair_key(x, y) != ordered || ref_pair_key(y, x) != ordered) return 3;
     if (pair_key(x, x) != ((uint64_t(x) << 32) | x)) return 4;
-    if (two(y, x) != xy) return 5;
+    if (two(y, x) != xy || under(xy, x) != ((uint64_t(y) << 32) | x)) return 5;
     if (row_at(x) != x * 3 || name_mark(xy, y) != ((uint64_t(x) << 32) | (y + 1))) return 6;
     uint32_t t = i & 15u;
     if (fast_literal(t) != (t >= 9 && t <= 11) || ref_literal(t) != (t >= 8 && t <= 10)) return 7;

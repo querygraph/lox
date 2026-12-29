@@ -1,7 +1,7 @@
 //! Two named C++ actor functions, each invoked once after initialization.
 //! Only constant stores and final observations are admitted. One store and
 //! one load per location make modification order and reads-from explicit.
-use crate::frontend::{Input, Obligation, Translation, standard_class};
+use crate::frontend::{Input, Obligation, Translation, admit, standard_class};
 use anyhow::{Context, Result, bail, ensure};
 use clang::{Entity, EntityKind as K, EvaluationResult, TemplateArgument, Type, TypeKind};
 use lox::{
@@ -128,11 +128,9 @@ impl<'a> Program<'a> {
             .get_reference()
             .and_then(|r| r.get_definition())
             .context("missing shared definition")?;
+        admit::shared(d)?;
         ensure!(
-            d.get_kind() == K::VarDecl
-                && d.is_in_main_file()
-                && d.get_semantic_parent() == Some(d.get_translation_unit().get_entity())
-                && d.get_tls_kind().is_none(),
+            d.get_semantic_parent() == Some(d.get_translation_unit().get_entity()),
             "expected one global shared object"
         );
         if let Some(i) = self.objects.iter().position(|o| o.decl == d) {
@@ -256,6 +254,7 @@ impl<'a> Program<'a> {
                 && f.get_arguments().is_some_and(|v| v.is_empty()),
             "actors must be parameterless free functions"
         );
+        admit::function(f)?;
         let name = crate::cpp::name(f);
         let typ = f.get_result_type().context("actor result")?;
         let body = f
@@ -327,6 +326,9 @@ pub fn translate<'a>(root: Entity<'a>, f: Entity<'a>, peer: &str) -> Result<(Tra
     program.actor(other, false)?;
     let split = program.events.len();
     let output = program.actor(f, true)?.context("missing observation")?;
+    let mut used = vec![other, f];
+    used.extend(program.objects.iter().map(|o| o.decl));
+    admit::close(root, used)?;
     let mut inputs = vec![];
     let mut transfers = vec![];
     let mut observed = vec![None; program.objects.len()];

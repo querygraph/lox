@@ -150,9 +150,9 @@ pub fn run(opt: &Options) -> Result<()> {
     }
     let source = opt.input.canonicalize()?;
     let ftlc = compiler(opt)?;
-    frontend::check_platform(&ftlc)?;
-    let version = String::from_utf8(frontend::output(Command::new(&ftlc).arg("--version"))?)?;
     let clang = clang::Clang::new().map_err(anyhow::Error::msg)?;
+    frontend::check_platform(&clang, &ftlc)?;
+    let version = String::from_utf8(frontend::output(Command::new(&ftlc).arg("--version"))?)?;
     let temp = tempfile::tempdir()?;
     let mut coverage = cpp::Coverage::default();
     let mut rows = Vec::new();

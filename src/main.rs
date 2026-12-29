@@ -240,7 +240,7 @@ fn build(opt: &Options, dir: &Path, snapshot: Option<&claims::Snapshot>) -> Resu
         .find(|s| s.starts_with("ftlc "))
         .context("compiler did not identify itself as FTLC")?;
     let clang = clang::Clang::new().map_err(|s| anyhow::anyhow!("libclang: {s}"))?;
-    frontend::check_platform(&ftlc)?;
+    frontend::check_platform(&clang, &ftlc)?;
     let mut report = json!({"format":"lox-check-1","input":source,"ftlc":version,"flags":frontend::FLAGS,"libclang":clang::get_version(),
         "compiler_sha256":digest(fs::read(&ftlc)?)});
     if let Some(s) = snapshot {
@@ -601,7 +601,19 @@ impl std::fmt::Display for Reported {
 }
 impl std::error::Error for Reported {}
 
+/// Run on a stack with room for the nesting the frontend allows, even
+/// without optimization.
+fn roomy<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
+    let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(job);
+    let result = worker.expect("a thread for the checker").join();
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 fn main() -> ExitCode {
+    roomy(start)
+}
+
+fn start() -> ExitCode {
     let mut opt = Options::parse();
     if let Err(e) = run(&mut opt) {
         if let Some(r) = e.downcast_ref::<Reported>() {
@@ -621,5 +633,10 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+#[cfg(test)]
+#[path = "../tests/compiled/program.rs"]
+mod compiled;
+#[cfg(test)]
+mod random;
 #[cfg(test)]
 mod tests;

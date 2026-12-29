@@ -72,7 +72,8 @@ pub fn run(e: &Expr, args: &[u64]) -> Option<u64> {
     Some(x & mask(e.bits))
 }
 
-fn values(e: &Expr, out: &mut BTreeSet<u64>) {
+/// Constants of a model and their neighbors, where its answer can change.
+pub fn constants(e: &Expr, out: &mut BTreeSet<u64>) {
     match &e.term {
         Term::Const(c) => {
             out.insert(*c);
@@ -81,16 +82,45 @@ fn values(e: &Expr, out: &mut BTreeSet<u64>) {
         }
         Term::App(_, xs) => {
             for x in xs {
-                values(x, out);
+                constants(x, out);
             }
         }
-        Term::Slice(_, x) => values(x, out),
+        Term::Slice(_, x) => constants(x, out),
         Term::Pair(x, y) => {
-            values(x, out);
-            values(y, out);
+            constants(x, out);
+            constants(y, out);
         }
         _ => {}
     }
+}
+
+/// One step of a reproducible sequence. It never leaves a nonzero state
+/// for zero.
+pub fn next(mut state: u64) -> u64 {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    state
+}
+
+/// Turn a random word into an input. Independent random words rarely meet
+/// a condition, so favor small values, the ends of the signed and unsigned
+/// ranges, known constants and the neighbors of the previous input.
+pub fn sample(random: u64, bits: u8, known: &[u64], previous: u64) -> u64 {
+    let rest = random >> 3;
+    let x = match random & 7 {
+        0 => rest & 15,
+        1 => rest & 63,
+        2 => (mask(bits) >> 1).wrapping_add(rest & 3).wrapping_sub(1),
+        3 => mask(bits).wrapping_sub(rest & 3),
+        4 | 5 => {
+            let i = rest.checked_rem(known.len() as u64).unwrap_or(0);
+            known.get(i as usize).copied().unwrap_or(rest)
+        }
+        6 => previous.wrapping_add(rest & 3).wrapping_sub(1),
+        _ => random.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(32),
+    };
+    x & mask(bits)
 }
 
 pub fn witness(
@@ -124,10 +154,10 @@ pub fn witness(
         candidates.insert(1 << i);
         candidates.insert((1u64 << i) - 1);
     }
-    values(actual, &mut candidates);
-    values(expected, &mut candidates);
+    constants(actual, &mut candidates);
+    constants(expected, &mut candidates);
     if let Some(e) = guard {
-        values(e, &mut candidates);
+        constants(e, &mut candidates);
     }
     let check = |xs: &[u64]| {
         if let Some(e) = guard
@@ -179,9 +209,7 @@ pub fn witness(
         let xs = widths
             .iter()
             .map(|n| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
+                state = next(state);
                 state & mask(*n)
             })
             .collect::<Vec<_>>();

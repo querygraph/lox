@@ -24,7 +24,8 @@ lox-test: $(filter $(PINNED_FTLC),$(FTLC))
 
 lox-features: $(filter $(PINNED_FTLC),$(FTLC))
 	cargo test --locked --bin lox closed_ -- --ignored --test-threads=1
-	FTLC="$(LOX_FTLC)" cargo test --locked --test features --test claims --test integer --test order -- --include-ignored --test-threads=1
+	FTLC="$(LOX_FTLC)" cargo test --locked --bin lox random_ -- --ignored --nocapture
+	FTLC="$(LOX_FTLC)" cargo test --locked --test features --test admission --test differential --test claims --test integer --test order -- --include-ignored --test-threads=1
 
 lox-interop: $(filter $(PINNED_FTLC),$(FTLC))
 	FTLC="$(LOX_FTLC)" LOX_TEST_ROX="$(LOX_ROX)" cargo test --locked --test bridge -- --ignored --test-threads=1 rox_
