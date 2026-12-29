@@ -17,6 +17,7 @@ pub(super) enum Data {
     Scalar(Expr),
     Object(Record),
     Array(Vec<Expr>),
+    Sequence(sequence::Sequence),
 }
 
 pub(super) fn canonical(t: Type<'_>) -> Result<Type<'_>> {
@@ -135,6 +136,7 @@ impl Data {
                 t.get_kind() == TypeKind::ConstantArray && array_type(t)? == (xs.len(), xs[0].bits)
             }
             Self::Object(_) => t.get_kind() == TypeKind::Record,
+            Self::Sequence(seq) => seq.matches(t)?,
         };
         ensure!(ok, "argument type mismatch");
         Ok(())
@@ -295,6 +297,9 @@ impl<'a> Lower<'a, '_> {
             bail!("expected one initializer")
         };
         if t.get_kind() == TypeKind::Record {
+            if let Some(value) = self.standard_local(t, init, args)? {
+                return Ok(Data::Sequence(value));
+            }
             return self.record(t, init, args);
         }
         let bits = width(t)?;

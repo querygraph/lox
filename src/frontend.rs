@@ -65,7 +65,7 @@ pub fn compile_in(
 }
 
 mod lower;
-pub use lower::{Input, Obligation, Translation, analyze, for_rules};
+pub use lower::{Input, Obligation, StandardParam, Translation, analyze, for_rules, instance};
 
 fn find<'a>(scope: Entity<'a>, target: &str, found: &mut Vec<Entity<'a>>) {
     for child in scope
@@ -161,7 +161,15 @@ pub fn select(root: Entity<'_>, targets: &[String]) -> Result<Vec<Translation>> 
     let mut result = Vec::new();
     for target in targets {
         let mut found = Vec::new();
-        find(root, target, &mut found);
+        if target.contains('<') {
+            found.extend(
+                crate::outline::functions(root)
+                    .into_iter()
+                    .filter(|d| crate::outline::identifier(*d) == *target),
+            );
+        } else {
+            find(root, target, &mut found);
+        }
         ensure!(
             found.len() == 1,
             "{target} has {} definitions, expected one",

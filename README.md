@@ -210,6 +210,24 @@ Lox declines ambiguous overloads, writes through references, indirect
 calls and recursion. A proof can stay open when the decision diagram
 exceeds its budget. A successful sample run never closes a claim.
 
+### Concrete templates and standard sequences
+
+Select an instantiated function or method by its concrete name, for example
+`lox assess tests/cpp/templates.cpp --only 'minof<unsigned int>'`.
+The definition must be instantiated by a visible call. A caller's
+`instances` lists the specializations that were inlined. Each claim covers
+only the specified arguments of the template.
+
+The [container cases](tests/cpp/containers.cpp) use the SDK's own headers.
+Lox recognizes canonical system declarations, then uses library summaries.
+The summaries assume successful allocations and normal return. They cover
+scalar `std::array`, `std::span` and `std::vector` reads, size and emptiness,
+and pushes, pops and clearing on an initially empty local vector.
+Fixed extents are 1–64 elements. Dynamic sequences expose the length and
+first eight positions. Each read must be in a live position and inside that
+prefix. Failure to prove the prefix suffices leaves the claim open.
+Neither this model nor the native tests verify the SDK implementation.
+
 In a project build, `definitions.json` lists each definition and its first
 translation error in `word_error`. A null error means the reader can model
 the body. Check `report.json` for the selected claims and kernel results.

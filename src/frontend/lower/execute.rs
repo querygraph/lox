@@ -292,6 +292,7 @@ impl<'a> Lower<'a, '_> {
             let children = stmt.get_children();
             match stmt.get_kind() {
                 K::NullStmt => (),
+                K::CallExpr => self.standard_update(stmt, &mut bindings)?,
                 K::DeclStmt => {
                     for item in children {
                         local(item)?;

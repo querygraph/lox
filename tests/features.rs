@@ -303,3 +303,94 @@ fn variable_shifts_include_negative_counts_and_signed_fill() {
     );
     assert_ne!(broken["example"]["result"], broken["example"]["expected"]);
 }
+
+fn group(dir: &Path, source: &str, names: &[&str]) -> Value {
+    fs::write(dir.join("case.cpp"), source).unwrap();
+    let mut cmd = vec!["assess", "case.cpp", "--out", "check"];
+    for name in names {
+        cmd.extend(["--only", name]);
+    }
+    let data = run(dir, &cmd, 0);
+    let rows = data["functions"].as_array().unwrap();
+    assert_eq!(rows.len(), names.len());
+    for name in names {
+        let row = rows.iter().find(|r| r["id"] == *name).unwrap();
+        assert_eq!(row["verdict"], "proved");
+        assert_eq!(row["evidence"]["kernels"], json!(["new", "proved"]));
+    }
+    data
+}
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn template_instances_are_selected_and_reported_individually() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = include_str!("cpp/templates.cpp");
+    let data = group(
+        tmp.path(),
+        source,
+        &[
+            "minof<unsigned int>",
+            "R<unsigned int>::get",
+            "keep<7>",
+            "pick",
+            "borrow",
+        ],
+    );
+    let rows = data["functions"].as_array().unwrap();
+    let caller = rows.iter().find(|r| r["id"] == "pick").unwrap();
+    assert_eq!(
+        caller["instances"],
+        json!(["keep<7>", "minof<unsigned int>"])
+    );
+    run(tmp.path(), &["model", "case.cpp", "--only", "keep<7>"], 0);
+    run(tmp.path(), &["model", "case.cpp", "--only", "keep<9>"], 2);
+    assess(&source.replace("keep<7u>", "keep<6u>"), "pick", "refuted");
+}
+
+#[test]
+#[ignore = "requires native FTLC with C++ library headers and AnTT"]
+fn standard_sequence_laws_and_live_elements() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = include_str!("cpp/containers.cpp");
+    let data = group(
+        tmp.path(),
+        source,
+        &["pick", "view", "sizes", "work", "prefix"],
+    );
+    assert!(
+        data["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "work")
+            .unwrap()["given"]
+            .to_string()
+            .contains("allocations")
+    );
+    let ft = std::env::var("FTLC").unwrap();
+    let client = tmp.path().join("native");
+    let build = Command::new(ft)
+        .args(["-std=c++23", "-O3"])
+        .arg(tmp.path().join("case.cpp"))
+        .arg("-o")
+        .arg(&client)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(Command::new(&client).status().unwrap().success());
+    let oob = assess(&source.replace("i < 4u", "i <= 4u"), "view", "refuted");
+    assert!(oob["message"].as_str().unwrap().contains("0..4"));
+    let empty = assess(
+        &source.replace("data.push_back(x);", "data.pop_back();"),
+        "work",
+        "refuted",
+    );
+    assert!(empty["message"].as_str().unwrap().contains("empty vector"));
+    let extra = assess(&source.replace(" && i < 8u", ""), "prefix", "open");
+    assert!(extra["message"].as_str().unwrap().contains("prefix"));
+}

@@ -42,7 +42,7 @@ pub(crate) fn checked_expression(text: &str) -> Result<&str> {
             && text.len() <= 4096
             && text
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_ \t()+-*/%~!?<>=|&^:,[]".contains(&c))
+                .all(|c| c.is_ascii_alphanumeric() || b"_ \t()+-*/%~!?<>=|&^:,[].".contains(&c))
             && !text.contains("//")
             && !text.contains("/*"),
         "expected one pure contract expression"
@@ -77,6 +77,7 @@ pub fn inline(
     clang: &Clang,
     source: &Function,
     inputs: &[frontend::Input],
+    standard: &[frontend::StandardParam],
     output_signed: bool,
     rules: &[String],
 ) -> Result<Rule> {
@@ -87,6 +88,13 @@ pub fn inline(
     for (i, path) in paths.iter().enumerate() {
         ensure!(!path.starts_with("lox_input_"), "reserved contract alias");
         let alias = format!("lox_input_{i}");
+        if standard
+            .iter()
+            .any(|s| (s.first..s.first + s.count).contains(&i))
+        {
+            params.push(alias);
+            continue;
+        }
         if let Some(member) = path.strip_prefix("this->") {
             ensure!(
                 !paths.iter().any(|param| param == member),
@@ -173,13 +181,30 @@ pub fn inline(
     let sig = params
         .iter()
         .zip(inputs)
-        .map(|(x, n)| format!("{} {x}", ctype(n.bits, n.signed)))
+        .enumerate()
+        .filter_map(|(i, (x, n))| {
+            if let Some(s) = standard
+                .iter()
+                .find(|s| (s.first..s.first + s.count).contains(&i))
+            {
+                (i == s.first).then(|| s.signature.clone())
+            } else {
+                Some(format!("{} {x}", ctype(n.bits, n.signed)))
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let ret = ctype(source.body.bits, output_signed);
     let mut cpp = String::from(
         "using u32 = unsigned; using u64 = unsigned long long; using uint32_t = u32; using uint64_t = u64; using int32_t = int; using int64_t = long long; using uint16_t = unsigned short; using int16_t = short; using int8_t = signed char; using uint8_t = unsigned char;\n",
     );
+    if !standard.is_empty() {
+        cpp = String::from("#include <stdint.h>\n");
+        for s in standard {
+            cpp.push_str(&format!("#include <{}>\n", s.header));
+        }
+        cpp.push_str("using u32 = unsigned; using u64 = unsigned long long;\n");
+    }
     if let Some(x) = &returns {
         cpp.push_str(&format!(
             "{ret} contract({sig}) {{ {locals}return ({x}); }}\n"
@@ -201,6 +226,15 @@ pub fn inline(
     let mut terms = frontend::parse(clang, &cpp, |root, _| frontend::select(root, &targets))
         .context("invalid rule")?;
     let spec = terms.remove(0);
+    ensure!(
+        spec.inputs.len() == inputs.len() + usize::from(returns.is_none())
+            && spec
+                .inputs
+                .iter()
+                .zip(inputs)
+                .all(|(a, b)| a.bits == b.bits && a.signed == b.signed),
+        "contract and function disagree on the input shape"
+    );
     let mut defs = terms
         .into_iter()
         .map(frontend::Translation::into_total)

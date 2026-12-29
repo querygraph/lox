@@ -54,7 +54,10 @@ fn width(t: Type) -> Result<u8> {
 mod data;
 mod execute;
 mod induction;
+mod sequence;
 use data::{Data, Record};
+pub use sequence::StandardParam;
+pub use sequence::instance;
 type Bindings<'a> = Vec<(Entity<'a>, Data)>;
 
 /// Paths are identities in the C++ source. Two occurrences of the same
@@ -73,6 +76,8 @@ pub struct Translation {
     pub domain: Vec<String>,
     pub exit: Option<Expr>,
     pub output_signed: bool,
+    pub standard: Vec<StandardParam>,
+    pub instances: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -101,6 +106,8 @@ struct ContextInputs {
     plan: Option<induction::Plan>,
     head: RefCell<Option<Vec<Expr>>>,
     exit: RefCell<Option<Expr>>,
+    assumptions: RefCell<std::collections::BTreeSet<String>>,
+    instances: RefCell<std::collections::BTreeSet<String>>,
 }
 
 impl ContextInputs {
@@ -215,6 +222,21 @@ impl<'a> Lower<'a, '_> {
                 ensure!(xs[0].bits == n, "element type mismatch");
                 self.element(xs, read(index)?)
             }
+            (K::DeclRefExpr, [literal])
+                if node.get_reference().is_none()
+                    && self
+                        .stack
+                        .last()
+                        .is_some_and(|d| d.get_template().is_some())
+                    && matches!(literal.get_kind(), K::IntegerLiteral | K::BoolLiteralExpr) =>
+            {
+                let v = match node.evaluate() {
+                    Some(Value::UnsignedInteger(k)) => k,
+                    Some(Value::SignedInteger(k)) => k as u64,
+                    _ => bail!("non-integral template argument"),
+                };
+                Ok(Expr::lit(n, v))
+            }
             (K::DeclRefExpr, _) => {
                 let r = node.get_reference().context("unresolved reference")?;
                 if let Some((_, Data::Scalar(x))) = args.iter().rev().find(|(a, _)| *a == r) {
@@ -309,6 +331,9 @@ impl<'a> Lower<'a, '_> {
                 Ok(Expr::app(n, "choose", vec![c, x, y]))
             }
             (K::CallExpr, [callee, ..]) => {
+                if let Some(value) = self.standard_read(node, args, n)? {
+                    return Ok(value);
+                }
                 let mut direct = *callee;
                 while direct.get_kind() == K::UnexposedExpr {
                     let [child] = direct.get_children()[..] else {
@@ -347,6 +372,10 @@ impl<'a> Lower<'a, '_> {
                     .map(|x| self.argument(*x, args))
                     .collect::<Result<Vec<_>>>()?;
                 let mut stack = self.stack.clone();
+                if def.get_template().is_some() {
+                    let label = sequence::instance(def)?;
+                    self.inputs.instances.borrow_mut().insert(label);
+                }
                 stack.push(def);
                 let inner = Lower {
                     stack,
@@ -428,6 +457,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
             "this denotes a live object with initialized fields and stable contents".to_string(),
         );
     }
+    let mut standard = vec![];
     for p in f.get_arguments().context("missing formal arguments")? {
         if p.get_type()
             .is_some_and(|t| t.get_canonical_type().get_kind() == TypeKind::LValueReference)
@@ -437,7 +467,18 @@ fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
                 p.get_name().unwrap_or_default()
             ));
         }
-        actuals.push(data::parameter(p, &mut params)?);
+        if let Some((seq, formal)) = sequence::parameter(p, &mut params)? {
+            if seq.view() {
+                domain.push(format!(
+                    "{} views initialized storage that stays live throughout the call",
+                    formal.name
+                ));
+            }
+            standard.push(formal);
+            actuals.push(Data::Sequence(seq));
+        } else {
+            actuals.push(data::parameter(p, &mut params)?);
+        }
         ensure!(params.len() <= 128, "too many arguments");
     }
     let ctx = ContextInputs {
@@ -447,6 +488,8 @@ fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
         plan,
         head: RefCell::new(None),
         exit: RefCell::new(None),
+        assumptions: RefCell::new(Default::default()),
+        instances: RefCell::new(Default::default()),
     };
     let mut body = Lower {
         stack: vec![f],
@@ -505,6 +548,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
         body,
         location: format!("{file}:{line}"),
     };
+    domain.extend(ctx.assumptions.into_inner());
     Ok(Translation {
         code,
         inputs,
@@ -512,5 +556,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
         domain,
         exit,
         output_signed: signed(f.get_result_type().context("missing result type")?),
+        standard,
+        instances: ctx.instances.into_inner().into_iter().collect(),
     })
 }

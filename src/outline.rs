@@ -27,11 +27,30 @@ pub fn walk<'a>(entity: Entity<'a>, found: &mut Vec<Entity<'a>>) {
     if cpp::callable(entity) {
         found.push(entity);
     }
+    if entity.get_kind() == K::CallExpr
+        && let Some(def) = entity.get_reference().and_then(|f| f.get_definition())
+        && matches!(def.get_kind(), K::Method | K::FunctionDecl)
+        && def.is_in_main_file()
+        && def.get_template().is_some()
+        && frontend::instance(def).is_ok()
+        && !found.contains(&def)
+    {
+        found.push(def);
+    }
     for c in entity.get_children() {
         if c.is_in_main_file() {
             walk(c, found);
         }
     }
+}
+
+pub fn identifier(f: Entity) -> String {
+    if f.get_template().is_some()
+        && let Ok(name) = frontend::instance(f)
+    {
+        return name;
+    }
+    cpp::name(f)
 }
 
 pub fn functions(root: Entity<'_>) -> Vec<Entity<'_>> {
@@ -90,7 +109,7 @@ pub fn list(clang: &Clang, path: &Path, text: &str) -> Result<Vec<Item>> {
             start.offset as usize,
             range.get_end().get_file_location().offset as usize,
         ];
-        let qualified = cpp::name(f);
+        let qualified = identifier(f);
         let signature = f
             .get_type()
             .map(|t| t.get_display_name())
@@ -125,7 +144,12 @@ pub fn list(clang: &Clang, path: &Path, text: &str) -> Result<Vec<Item>> {
         let rules = if f.get_kind() == K::LambdaExpr {
             vec![]
         } else {
-            comments(text, start.line)
+            let first = f
+                .get_template()
+                .and_then(|d| d.get_range())
+                .map(|r| r.get_start().get_file_location().line)
+                .unwrap_or(start.line);
+            comments(text, first)
         };
         items.push(Item {
             shown: id.clone(),

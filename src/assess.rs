@@ -38,6 +38,8 @@ struct Target {
     params: Vec<String>,
     inputs: Vec<frontend::Input>,
     output_signed: bool,
+    standard: Vec<frontend::StandardParam>,
+    instances: Vec<String>,
     checks: Vec<frontend::Obligation>,
     domain: Vec<String>,
     exit: Option<Expr>,
@@ -49,7 +51,7 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
             .into_iter()
             .filter_map(|c| {
                 let (file, line, _) = c.get_location()?.get_presumed_location();
-                (Path::new(&file) == path).then(|| (line, crate::cpp::name(c), c))
+                (Path::new(&file) == path).then(|| (line, outline::identifier(c), c))
             })
             .collect::<Vec<_>>();
         Ok(items
@@ -77,6 +79,8 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                     code: t.code,
                     inputs: t.inputs,
                     output_signed: t.output_signed,
+                    standard: t.standard,
+                    instances: t.instances,
                     checks: t.obligations,
                     domain: t.domain,
                     exit: t.exit,
@@ -119,6 +123,7 @@ impl Assessment<'_> {
                 self.clang,
                 f,
                 &target.inputs,
+                &target.standard,
                 target.output_signed,
                 &promise,
             )?
@@ -158,6 +163,9 @@ impl Assessment<'_> {
         let contract = json!({"rules":promise,"signature":item.signature,"parameters":target.params,"domain":target.domain,"inputs":f.inputs,"types":target.inputs,"output":f.body.bits,"output_signed":target.output_signed,"spec":rule.spec});
         let rule_hash = digest(serde_json::to_vec(&contract)?);
         let mut report = result(item, "open", "AnTT has not proved the rule");
+        if !target.instances.is_empty() {
+            report["instances"] = json!(target.instances);
+        }
         report["rule"] =
             json!({"digest":rule_hash,"title":promise.join(" · "),"contract":contract});
         report["given"] = json!(
@@ -255,6 +263,13 @@ impl Assessment<'_> {
                         ));
                         report["induction"]["failed"] =
                             json!({"state":xs,"condition":o.description});
+                        return Ok(report);
+                    }
+                    if o.description == "dynamic sequence read exceeds the observed prefix" {
+                        report["message"] = json!(format!(
+                            "For {arguments}, a live sequence index is beyond the modeled prefix"
+                        ));
+                        report["bound_example"] = json!({"inputs":xs});
                         return Ok(report);
                     }
                     if o.description == "loop must exit within the unroll limit" {
