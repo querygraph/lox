@@ -123,7 +123,13 @@ pub struct Reduction {
     pub counterexample: Option<Vec<u64>>,
 }
 
-pub fn reduce(dir: &Path, f: &Function, rule: &Rule, checks: &[Obligation]) -> Result<Reduction> {
+pub fn reduce(
+    dir: &Path,
+    f: &Function,
+    rule: &Rule,
+    checks: &[Obligation],
+    exit: Option<&Expr>,
+) -> Result<Reduction> {
     let safe = checks
         .iter()
         .fold(Expr::lit(1, 1), |ok, o| ok.both(o.condition.clone()));
@@ -133,11 +139,12 @@ pub fn reduce(dir: &Path, f: &Function, rule: &Rule, checks: &[Obligation]) -> R
     let mut defined = f.clone();
     defined.name = format!("safe_{name}");
     defined.body = safe.clone();
+    let mut models = vec![f.clone(), defined];
     let identical = !rule.post && rule.actual == rule.expected;
     let mut bit = safe;
     let mut claim = format!("Code.safe_{name} {args}");
     if !identical {
-        let (eq, text) = if rule.post {
+        let (mut eq, mut text) = if rule.post {
             (
                 rule.actual.clone(),
                 format!("Spec.{name} {args} (Code.{name} {args})"),
@@ -149,6 +156,14 @@ pub fn reduce(dir: &Path, f: &Function, rule: &Rule, checks: &[Obligation]) -> R
                 format!("Word.{op} (Code.{name} {args}) (Spec.{name} {args})"),
             )
         };
+        if let Some(exit) = exit {
+            let mut exits = f.clone();
+            exits.name = format!("exit_{name}");
+            exits.body = exit.clone();
+            models.push(exits);
+            eq = Expr::app(1, "choose", vec![exit.clone(), eq, Expr::lit(1, 1)]);
+            text = format!("Word.choose (Code.exit_{name} {args}) ({text}) Word.on");
+        }
         bit = Expr::app(1, "and1", vec![bit, eq]);
         claim = format!("Word.and1 ({claim}) ({text})");
     }
@@ -168,10 +183,7 @@ pub fn reduce(dir: &Path, f: &Function, rule: &Rule, checks: &[Obligation]) -> R
         "use lox.Code\nuse lox.Spec\nuse lox.Word\nfrom lox.Word use Bit, W8, W16, W32, W64\n\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → {typ}\n"
     );
     let src = dir.join("src");
-    fs::write(
-        src.join("Code.antt"),
-        word::circuit_model(&[f.clone(), defined]),
-    )?;
+    fs::write(src.join("Code.antt"), word::circuit_model(&models))?;
     fs::write(
         src.join("Spec.antt"),
         word::circuit_model(&rule.definitions),

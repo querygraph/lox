@@ -1,0 +1,380 @@
+//! Symbolic execution of an automatic frame. A task stack preserves
+//! scope and the distinct destinations of break, continue and return.
+//! An unroll limit creates an obligation to prove the loop has exited.
+use super::*;
+use lox::evaluate;
+
+const LITERAL_LIMIT: u16 = 128;
+const SYMBOLIC_LIMIT: u16 = 8;
+
+#[derive(Clone, Copy)]
+struct Cycle<'a> {
+    test: Entity<'a>,
+    step: Option<Entity<'a>>,
+    body: Entity<'a>,
+    base: usize,
+    count: u16,
+    symbolic: u16,
+}
+
+#[derive(Clone, Copy)]
+enum Task<'a> {
+    FinishStep,
+    Do(Entity<'a>),
+    Leave(usize),
+    Test(Cycle<'a>),
+    Latch(Cycle<'a>),
+}
+
+pub(super) fn operator(node: Entity, x: Entity, y: Entity) -> Result<String> {
+    let lo = x
+        .get_range()
+        .context("missing left operand")?
+        .get_end()
+        .get_file_location()
+        .offset;
+    let hi = y
+        .get_range()
+        .context("missing right operand")?
+        .get_start()
+        .get_file_location()
+        .offset;
+    let ops: Vec<_> = node
+        .get_range()
+        .context("no operator range")?
+        .tokenize()
+        .into_iter()
+        .filter(|t| (lo..hi).contains(&t.get_location().get_file_location().offset))
+        .collect();
+    ensure!(ops.len() == 1, "ambiguous binary operator");
+    Ok(ops[0].get_spelling())
+}
+
+fn local(item: Entity) -> Result<()> {
+    ensure!(
+        item.get_kind() == K::VarDecl
+            && matches!(
+                item.get_storage_class(),
+                Some(clang::StorageClass::None) | Some(clang::StorageClass::Auto)
+            ),
+        "expected an automatic local"
+    );
+    Ok(())
+}
+
+fn constant(x: Expr) -> Expr {
+    match evaluate::run(&x, &[]) {
+        Some(k) => Expr::lit(x.bits, k),
+        None => x,
+    }
+}
+
+fn schedule<'a>(tasks: &mut Vec<Task<'a>>, c: Cycle<'a>) {
+    tasks.push(Task::Latch(c));
+    tasks.push(Task::Do(c.body));
+}
+
+fn check_size(x: &Expr) -> Result<()> {
+    let mut work = vec![(x, 0)];
+    let mut count = 0;
+    while let Some((x, d)) = work.pop() {
+        count += 1;
+        ensure!(
+            d < 160 && count < 16384,
+            "symbolic expression exceeds the expansion limit"
+        );
+        if let lox::ir::Term::App(_, xs) = &x.term {
+            work.extend(xs.iter().map(|v| (v, d + 1)));
+        }
+    }
+    Ok(())
+}
+
+impl<'a> Lower<'a, '_> {
+    fn write(&self, stmt: Entity<'a>, args: &mut Bindings<'a>) -> Result<()> {
+        let children = stmt.get_children();
+        let (lhs, op, rhs) = match (stmt.get_kind(), children.as_slice()) {
+            (K::UnaryOperator, [x]) => {
+                let tokens = stmt.get_range().context("missing increment")?.tokenize();
+                let which = tokens
+                    .iter()
+                    .map(|t| t.get_spelling())
+                    .filter(|t| matches!(t.as_str(), "++" | "--"))
+                    .collect::<Vec<_>>();
+                ensure!(which.len() == 1, "only standalone increment or decrement");
+                let bits = width(x.get_type().context("increment type")?)?;
+                (
+                    *x,
+                    if which[0] == "++" {
+                        "+".into()
+                    } else {
+                        "-".into()
+                    },
+                    Expr::lit(bits, 1),
+                )
+            }
+            (K::BinaryOperator | K::CompoundAssignOperator, [x, y]) => {
+                let op = operator(stmt, *x, *y)?;
+                ensure!(
+                    matches!(
+                        op.as_str(),
+                        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "^=" | "|=" | "&=" | "<<=" | ">>="
+                    ),
+                    "expected an assignment"
+                );
+                (
+                    *x,
+                    op.trim_end_matches('=').to_string(),
+                    self.expression(*y, args)?,
+                )
+            }
+            _ => bail!("unsupported update"),
+        };
+        let lhs = data::peel(lhs)?;
+        let (base, index) = match lhs.get_kind() {
+            K::DeclRefExpr => (lhs, None),
+            K::ArraySubscriptExpr => {
+                let [b, i] = lhs.get_children()[..] else {
+                    bail!("unknown subscript")
+                };
+                (data::peel(b)?, Some(self.expression(i, args)?))
+            }
+            _ => bail!("only local updates"),
+        };
+        ensure!(
+            base.get_kind() == K::DeclRefExpr,
+            "expected a local binding"
+        );
+        let decl = base.get_reference().context("unknown assignment target")?;
+        let t = decl
+            .get_type()
+            .context("assignment type")?
+            .get_canonical_type();
+        ensure!(
+            !t.is_const_qualified()
+                && !t.is_volatile_qualified()
+                && !matches!(
+                    t.get_kind(),
+                    TypeKind::LValueReference | TypeKind::RValueReference
+                ),
+            "write through reference or qualified object"
+        );
+        let (_, slot) = args
+            .iter_mut()
+            .rev()
+            .find(|(k, _)| *k == decl)
+            .context("write outside the local frame")?;
+        let update = |old: &Expr| -> Result<Expr> {
+            let v = if op.is_empty() {
+                ensure!(old.bits == rhs.bits, "unsupported assignment conversion");
+                rhs.clone()
+            } else {
+                binary(&op, old.bits, old.clone(), rhs.clone()).map_err(anyhow::Error::msg)?
+            };
+            check_size(&v)?;
+            Ok(constant(v))
+        };
+        match (slot, index) {
+            (Data::Scalar(x), None) => *x = update(x)?,
+            (Data::Array(xs), Some(idx)) => {
+                let i = self.index(idx, xs.len())?;
+                let old = self.element(xs, i.clone())?;
+                let v = update(&old)?;
+                for (k, x) in xs.iter_mut().enumerate() {
+                    let eq = constant(
+                        binary("==", 1, i.clone(), Expr::lit(i.bits, k as u64))
+                            .map_err(anyhow::Error::msg)?,
+                    );
+                    *x = Expr::branch(eq, v.clone(), x.clone());
+                    check_size(x)?;
+                }
+            }
+            _ => bail!("unsupported lvalue"),
+        }
+        Ok(())
+    }
+
+    pub(super) fn block(&self, stmts: &[Entity<'a>], bindings: Bindings<'a>) -> Result<Expr> {
+        self.execute(
+            stmts.iter().rev().copied().map(Task::Do).collect(),
+            bindings,
+            0,
+        )
+    }
+
+    fn fork(
+        &self,
+        c: Expr,
+        yes: Vec<Task<'a>>,
+        no: Vec<Task<'a>>,
+        bindings: Bindings<'a>,
+        depth: u16,
+    ) -> Result<Expr> {
+        ensure!(depth < 80, "too many symbolic branches");
+        let a = self
+            .under(c.clone())
+            .execute(yes, bindings.clone(), depth + 1)?;
+        let b = self
+            .under(c.clone().not_bit())
+            .execute(no, bindings, depth + 1)?;
+        ensure!(a.bits == b.bits, "inconsistent branch types");
+        let result = Expr::branch(c, a, b);
+        check_size(&result)?;
+        Ok(result)
+    }
+
+    fn execute(
+        &self,
+        mut tasks: Vec<Task<'a>>,
+        mut bindings: Bindings<'a>,
+        depth: u16,
+    ) -> Result<Expr> {
+        while let Some(task) = tasks.pop() {
+            let budget = self.budget.get();
+            ensure!(budget > 0, "execution exceeds the symbolic step budget");
+            self.budget.set(budget - 1);
+            let stmt = match task {
+                Task::FinishStep => {
+                    self.end_induction(&bindings)?;
+                    return Ok(Expr::lit(1, 1));
+                }
+                Task::Leave(n) => {
+                    bindings.truncate(n);
+                    continue;
+                }
+                Task::Latch(mut c) => {
+                    bindings.truncate(c.base);
+                    c.count += 1;
+                    tasks.push(Task::Test(c));
+                    if let Some(step) = c.step {
+                        tasks.push(Task::Do(step));
+                    }
+                    continue;
+                }
+                Task::Test(mut c) => {
+                    let test = self.expression(c.test, &bindings)?;
+                    ensure!(test.bits == 1, "non-Boolean loop test");
+                    let v = evaluate::run(&test, &[]);
+                    if v == Some(0) {
+                        continue;
+                    }
+                    if c.count >= LITERAL_LIMIT || (v.is_none() && c.symbolic >= SYMBOLIC_LIMIT) {
+                        self.require(test.not_bit(), "loop must exit within the unroll limit");
+                        continue;
+                    }
+                    if v.is_some() {
+                        schedule(&mut tasks, c);
+                        continue;
+                    }
+                    c.symbolic += 1;
+                    let mut yes = tasks.clone();
+                    schedule(&mut yes, c);
+                    return self.fork(test, yes, tasks, bindings, depth);
+                }
+                Task::Do(s) => s,
+            };
+            let children = stmt.get_children();
+            match stmt.get_kind() {
+                K::NullStmt => (),
+                K::DeclStmt => {
+                    for item in children {
+                        local(item)?;
+                        let value = self.initialize(item, &bindings)?;
+                        if let Data::Scalar(x) = &value {
+                            check_size(x)?;
+                        }
+                        bindings.push((item, value));
+                    }
+                }
+                K::CompoundStmt => {
+                    tasks.push(Task::Leave(bindings.len()));
+                    tasks.extend(children.into_iter().rev().map(Task::Do));
+                }
+                K::ReturnStmt => {
+                    let [x] = children[..] else {
+                        bail!("expected a return value")
+                    };
+                    let result = self.expression(x, &bindings)?;
+                    check_size(&result)?;
+                    return Ok(result);
+                }
+                K::IfStmt => {
+                    ensure!(
+                        matches!(children.len(), 2 | 3),
+                        "unsupported if initializer"
+                    );
+                    let test = self.expression(children[0], &bindings)?;
+                    ensure!(test.bits == 1, "non-Boolean condition");
+                    tasks.push(Task::Leave(bindings.len()));
+                    let mut yes = tasks.clone();
+                    yes.push(Task::Do(children[1]));
+                    if let Some(no) = children.get(2) {
+                        tasks.push(Task::Do(*no));
+                    }
+                    match evaluate::run(&test, &[]) {
+                        Some(1) => tasks = yes,
+                        Some(0) => (),
+                        _ => return self.fork(test, yes, tasks, bindings, depth),
+                    }
+                }
+                K::ForStmt | K::WhileStmt | K::DoStmt => {
+                    tasks.push(Task::Leave(bindings.len()));
+                    let (test, step, body) = match (stmt.get_kind(), children.as_slice()) {
+                        (K::ForStmt, [init, test, step, body]) => {
+                            ensure!(init.get_kind() == K::DeclStmt, "expected for variable");
+                            for item in init.get_children() {
+                                local(item)?;
+                                let v = self.initialize(item, &bindings)?;
+                                bindings.push((item, v));
+                            }
+                            (*test, Some(*step), *body)
+                        }
+                        (K::WhileStmt, [test, body]) => (*test, None, *body),
+                        (K::DoStmt, [body, test]) => (*test, None, *body),
+                        _ => bail!("expected a while, do or complete for loop"),
+                    };
+                    if self.stack.len() == 1 && self.inputs.plan.is_some() {
+                        let (iterate, exit) = self.begin_induction(&mut bindings, test)?;
+                        let mut proof = vec![Task::FinishStep];
+                        if let Some(step) = step {
+                            proof.push(Task::Do(step));
+                        }
+                        proof.push(Task::Do(body));
+                        self.under(iterate)
+                            .execute(proof, bindings.clone(), depth)?;
+                        return self.under(exit).execute(tasks, bindings, depth);
+                    }
+                    let c = Cycle {
+                        test,
+                        step,
+                        body,
+                        base: bindings.len(),
+                        count: 0,
+                        symbolic: 0,
+                    };
+                    if stmt.get_kind() == K::DoStmt {
+                        schedule(&mut tasks, c);
+                    } else {
+                        tasks.push(Task::Test(c));
+                    }
+                }
+                K::BreakStmt | K::ContinueStmt => {
+                    let i = tasks
+                        .iter()
+                        .rposition(|t| matches!(t, Task::Latch(_)))
+                        .context("jump outside a loop")?;
+                    let Task::Latch(c) = tasks[i] else {
+                        unreachable!()
+                    };
+                    bindings.truncate(c.base);
+                    tasks.truncate(i + usize::from(stmt.get_kind() == K::ContinueStmt));
+                }
+                K::BinaryOperator | K::CompoundAssignOperator | K::UnaryOperator => {
+                    self.write(stmt, &mut bindings)?
+                }
+                k => bail!("unsupported statement {k:?}"),
+            }
+        }
+        bail!("missing return")
+    }
+}

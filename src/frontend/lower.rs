@@ -28,6 +28,8 @@ fn width(t: Type) -> Result<u8> {
 }
 
 mod data;
+mod execute;
+mod induction;
 use data::{Data, Record};
 type Bindings<'a> = Vec<(Entity<'a>, Data)>;
 
@@ -44,6 +46,7 @@ pub struct Translation {
     pub inputs: Vec<Input>,
     pub obligations: Vec<Obligation>,
     pub domain: Vec<String>,
+    pub exit: Option<Expr>,
 }
 
 #[derive(Clone)]
@@ -54,6 +57,10 @@ pub struct Obligation {
 
 impl Translation {
     pub fn into_total(self) -> Result<Function> {
+        ensure!(
+            self.exit.is_none(),
+            "a verification condition is not an executable model"
+        );
         if let Some(o) = self.obligations.first() {
             bail!("requires a safety proof ({}), use assess", o.description);
         }
@@ -65,6 +72,9 @@ struct ContextInputs {
     params: Vec<Input>,
     projections: RefCell<Vec<Input>>,
     checks: RefCell<Vec<Obligation>>,
+    plan: Option<induction::Plan>,
+    head: RefCell<Option<Vec<Expr>>>,
+    exit: RefCell<Option<Expr>>,
 }
 
 impl ContextInputs {
@@ -207,27 +217,7 @@ impl<'a> Lower<'a, '_> {
                 Ok(convert(n, read(x)?))
             }
             (K::BinaryOperator, [x, y]) => {
-                let lo = x
-                    .get_range()
-                    .context("missing left operand")?
-                    .get_end()
-                    .get_file_location()
-                    .offset;
-                let hi = y
-                    .get_range()
-                    .context("missing right operand")?
-                    .get_start()
-                    .get_file_location()
-                    .offset;
-                let ops: Vec<_> = node
-                    .get_range()
-                    .context("no operator range")?
-                    .tokenize()
-                    .into_iter()
-                    .filter(|t| (lo..hi).contains(&t.get_location().get_file_location().offset))
-                    .collect();
-                ensure!(ops.len() == 1, "ambiguous binary operator");
-                let op = ops[0].get_spelling();
+                let op = execute::operator(node, *x, *y)?;
                 let lhs = read(x)?;
                 let rhs = match op.as_str() {
                     "&&" => self.under(lhs.clone()).expression(*y, args)?,
@@ -317,56 +307,6 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
-    fn block(&self, stmts: &[Entity<'a>], mut bindings: Bindings<'a>) -> Result<Expr> {
-        for (idx, stmt) in stmts.iter().enumerate() {
-            let children = stmt.get_children();
-            let tail = &stmts[idx + 1..];
-            match stmt.get_kind() {
-                K::NullStmt => (),
-                K::DeclStmt => {
-                    for item in children {
-                        ensure!(
-                            item.get_kind() == K::VarDecl
-                                && matches!(
-                                    item.get_storage_class(),
-                                    Some(clang::StorageClass::None)
-                                        | Some(clang::StorageClass::Auto)
-                                ),
-                            "expected an automatic local"
-                        );
-                        let value = self.initialize(item, &bindings)?;
-                        bindings.push((item, value));
-                    }
-                }
-                K::ReturnStmt => {
-                    ensure!(tail.is_empty(), "statements after return");
-                    let [x] = children[..] else {
-                        bail!("expected a return value")
-                    };
-                    return self.expression(x, &bindings);
-                }
-                K::CompoundStmt if tail.is_empty() => return self.block(&children, bindings),
-                K::IfStmt => {
-                    let (cond, yes, no) = match children.as_slice() {
-                        [c, y] if !tail.is_empty() => (*c, *y, tail),
-                        [c, y, n] if tail.is_empty() => (*c, *y, std::slice::from_ref(n)),
-                        _ => bail!("expected two terminating branches"),
-                    };
-                    let c = self.expression(cond, &bindings)?;
-                    let yes = self.under(c.clone()).block(&[yes], bindings.clone())?;
-                    let no = self.under(c.clone().not_bit()).block(no, bindings)?;
-                    ensure!(
-                        c.bits == 1 && yes.bits == no.bits,
-                        "inconsistent branch types"
-                    );
-                    return Ok(Expr::app(yes.bits, "choose", vec![c, yes, no]));
-                }
-                k => bail!("unsupported statement {k:?}"),
-            }
-        }
-        bail!("missing return")
-    }
-
     fn lower(&self, f: Entity<'a>, actuals: Vec<Data>) -> Result<Expr> {
         ensure!(!f.is_variadic(), "variadic function");
         if f.get_kind() == K::Method && !f.is_static_method() {
@@ -412,6 +352,14 @@ impl<'a> Lower<'a, '_> {
 }
 
 pub fn analyze(f: Entity) -> Result<Translation> {
+    translate(f, None)
+}
+
+pub fn for_rules(clang: &clang::Clang, f: Entity, rules: &[String]) -> Result<Translation> {
+    translate(f, induction::plan(clang, f, rules)?)
+}
+
+fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
     ensure!(
         matches!(f.get_kind(), K::FunctionDecl | K::Method),
         "expected a function or method"
@@ -440,6 +388,9 @@ pub fn analyze(f: Entity) -> Result<Translation> {
         params,
         projections: RefCell::new(vec![]),
         checks: RefCell::new(vec![]),
+        plan,
+        head: RefCell::new(None),
+        exit: RefCell::new(None),
     };
     let mut body = Lower {
         stack: vec![f],
@@ -454,6 +405,8 @@ pub fn analyze(f: Entity) -> Result<Translation> {
     // the operands of a subtraction must not also exchange their meanings.
     let mut inputs = ctx.params;
     let mut obligations = ctx.checks.into_inner();
+    let mut exit = ctx.exit.into_inner();
+    ensure!(exit.is_some() == ctx.plan.is_some(), "loop was not visited");
     let fields = ctx.projections.into_inner();
     if !fields.is_empty() {
         let mut sorted = fields.clone();
@@ -471,6 +424,7 @@ pub fn analyze(f: Entity) -> Result<Translation> {
             renaming.push(Expr::arg(item.bits, inputs.len() + index));
         }
         body = body.substitute(&renaming);
+        exit = exit.map(|x| x.substitute(&renaming));
         for o in &mut obligations {
             o.condition = o.condition.substitute(&renaming);
         }
@@ -500,5 +454,6 @@ pub fn analyze(f: Entity) -> Result<Translation> {
         inputs,
         obligations,
         domain,
+        exit,
     })
 }

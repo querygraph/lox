@@ -167,3 +167,76 @@ unsigned pick(const unsigned (&a)[2], unsigned i) {
     let unchecked = "//@ returns x\nunsigned f(unsigned x){ unsigned b[2]; return b[0]; }";
     assess(unchecked, "f", "unknown");
 }
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn local_updates_control_and_termination() {
+    let src = r#"
+//@ returns a[0] + a[2]
+unsigned fold(const unsigned (&a)[4]) {
+    unsigned s=a[0];
+    for (unsigned i=1u; i<4u; ++i) {
+        if (i == 1u) continue;
+        if (i == 3u) break;
+        s += a[i];
+    }
+    unsigned j = 1u;
+    do { j--; } while (j != 0u);
+    if (j) return 0u;
+    unsigned b[2] = {};
+    b[1] = s;
+    return b[1];
+}
+"#;
+    assess(src, "fold", "proved");
+    assess(&src.replace("i == 1u", "i == 2u"), "fold", "refuted");
+    let spin = "//@ returns x\nunsigned spin(unsigned x) { while (x) { } return x; }";
+    let bad = assess(spin, "spin", "open");
+    assert!(bad.get("bound_example").is_some());
+    let inc = "//@ returns x+1u\nunsigned inc(unsigned x) { ++x; return x; }";
+    assess(inc, "inc", "proved");
+    let alias = "//@ returns x+1u\nunsigned inc(unsigned &x) { ++x; return x; }";
+    assess(alias, "inc", "unknown");
+}
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn induction_covers_the_whole_unsigned_range_and_checks_each_premise() {
+    let src = r#"
+//@ invariant i <= n && count == i
+//@ decreases n - i
+//@ returns n
+unsigned tally(unsigned n) {
+    unsigned count = 0u;
+    for (unsigned i=0u; i<n; ++i) { ++count; }
+    return count;
+}
+"#;
+    let good = assess(src, "tally", "proved");
+    assert_eq!(
+        good["induction"]["universal"],
+        json!(["lox_head_count", "lox_head_i"])
+    );
+    for (from, to, cause) in [
+        ("count = 0u", "count = 1u", "initially"),
+        ("++count", "count += 2u", "preserves"),
+        ("decreases n - i", "decreases i", "strictly decreases"),
+        ("i <= n && count == i", "i <= n", "exit implies result"),
+    ] {
+        let bad = assess(&src.replace(from, to), "tally", "open");
+        assert!(
+            bad["induction"]["failed"]["condition"]
+                .as_str()
+                .unwrap()
+                .contains(cause),
+            "{bad}"
+        );
+        assert!(bad.get("example").is_none());
+    }
+    assess(
+        &src.replace("//@ decreases n - i\n", ""),
+        "tally",
+        "unknown",
+    );
+    assess(&src.replace("++count;", "break;"), "tally", "unknown");
+}

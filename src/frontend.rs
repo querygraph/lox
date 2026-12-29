@@ -65,7 +65,7 @@ pub fn compile_in(
 }
 
 mod lower;
-pub use lower::{Input, Obligation, Translation, analyze};
+pub use lower::{Input, Obligation, Translation, analyze, for_rules};
 
 fn find<'a>(scope: Entity<'a>, target: &str, found: &mut Vec<Entity<'a>>) {
     for child in scope

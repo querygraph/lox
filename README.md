@@ -164,16 +164,37 @@ precondition. Unconditional `lox model` rejects pending safety obligations.
 The decision procedure generates proof terms for the same two kernels.
 Witnesses are evaluated again on the word expressions before being reported.
 
-Bodies may bind initialized locals and branch with `if` when
-both paths return. Lox can inline direct, nonrecursive calls to supported
-functions defined in the same translation unit. It checks every branch.
+Bodies may update automatic scalar values and local arrays, branch, return
+early and call supported, nonrecursive functions in the same translation
+unit. For `for`, `while` and `do`, Lox follows `break` and `continue` and
+proves the exit condition at the unrolling limit. An unproved bound leaves
+the rule open. To cover the full input range, supply a loop invariant and an
+unsigned measure on a function containing one scalar `for` or `while` loop.
+
+```cpp
+//@ invariant i <= n && count == i
+//@ decreases n - i
+//@ returns n
+unsigned tally(unsigned n) {
+    unsigned count = 0u;
+    for (unsigned i = 0u; i < n; ++i) { ++count; }
+    return count;
+}
+```
+
+The frontend applies the induction rule. AnTT checks the initial invariant,
+its preservation, a strict decrease on every back edge and the result on
+every invariant exit. The fresh loop state ranges over all words. A failing
+obligation here can describe an unreachable state, so it is reported as
+an open proof with a state witness. This mode requires scalar declarations
+before the loop, a single back edge and a final return expression.
 
 Values are Booleans and unsigned 32- or 64-bit words. The reader supports
 typed conversions, bitwise operations, in-range constant shifts, comparisons,
 logical operations, conditional expressions and wrapping addition, subtraction
 and multiplication. Division and remainder require a constant power of two.
 Lox declines ambiguous overloads, signed arithmetic, variable shifts, pointers,
-mutation, loops, indirect calls and recursion.
+writes through references, indirect calls and recursion.
 
 In a project build, `definitions.json` lists each definition and its first
 translation error in `word_error`. A null error means the reader can model

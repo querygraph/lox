@@ -30,7 +30,7 @@ fn ctype(bits: u8) -> &'static str {
     }
 }
 
-fn checked_expression(text: &str) -> Result<&str> {
+pub(crate) fn checked_expression(text: &str) -> Result<&str> {
     ensure!(
         !text.is_empty()
             && text.len() <= 4096
@@ -130,6 +130,10 @@ pub fn inline(
     let mut returns = None;
     let receiver = Regex::new(r"\bthis[ \t]*->[ \t]*([A-Za-z_]\w*)")?;
     for line in rules {
+        ensure!(!line.contains("lox_head_"), "reserved loop state name");
+        if line.starts_with("invariant ") || line.starts_with("decreases ") {
+            continue;
+        }
         for field in receiver.captures_iter(line) {
             ensure!(
                 paths.contains(&format!("this->{}", &field[1])),

@@ -286,7 +286,7 @@ fn unsupported_and_ambiguous_code() {
         "int f(int x) { return x; }",
         "unsigned f(unsigned x) { return x >> x; }",
         "unsigned f(unsigned x) { return x << 32; }",
-        "unsigned f(unsigned x) { ++x; return x; }",
+        "unsigned f(unsigned &x) { ++x; return x; }",
         "unsigned f(unsigned *x) { return *x; }",
         "unsigned f(unsigned a){return a;} bool f(bool b){return b;}",
         "unsigned f(unsigned x){return x / 0;}",

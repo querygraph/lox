@@ -23,6 +23,7 @@ struct Target {
     inputs: Vec<frontend::Input>,
     checks: Vec<frontend::Obligation>,
     domain: Vec<String>,
+    exit: Option<Expr>,
 }
 
 fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec<Result<Target>>> {
@@ -53,13 +54,14 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                     "ambiguous definition on line {}",
                     item.line
                 );
-                let t = frontend::analyze(*f)?;
+                let t = frontend::for_rules(clang, *f, &item.rules)?;
                 let params = t.inputs.iter().map(|p| p.path.clone()).collect();
                 Ok(Target {
                     code: t.code,
                     inputs: t.inputs,
                     checks: t.obligations,
                     domain: t.domain,
+                    exit: t.exit,
                     params,
                 })
             })
@@ -159,7 +161,20 @@ impl Assessment<'_> {
         report["project"] = json!(relative.to_str().unwrap());
         report["export"] = json!(f.name);
         let checks = &mut target.checks;
-        checks.extend(rule.safety.iter().cloned());
+        let induction = target.exit.is_some();
+        let exit = target.exit.clone().unwrap_or_else(|| Expr::lit(1, 1));
+        let result_guard = rule
+            .guard
+            .clone()
+            .unwrap_or_else(|| Expr::lit(1, 1))
+            .both(exit.clone());
+        if induction {
+            report["induction"] = json!({"universal":target.params.iter().filter(|n|n.starts_with("lox_head_")).collect::<Vec<_>>(),"measure":"unsigned strict decrease"});
+        }
+        for mut c in rule.safety.iter().cloned() {
+            c.condition = Expr::branch(exit.clone(), c.condition, Expr::lit(1, 1));
+            checks.push(c);
+        }
         if !checks.is_empty() {
             report["safety"] = json!(checks.iter().map(|o| &o.description).collect::<Vec<_>>());
             report["asked"]
@@ -177,14 +192,17 @@ impl Assessment<'_> {
         }
         if example.is_none() && rule.actual != rule.expected {
             example =
-                evaluate::witness(&f.inputs, &rule.actual, &rule.expected, rule.guard.as_ref())
+                evaluate::witness(&f.inputs, &rule.actual, &rule.expected, Some(&result_guard))
                     .map(|(xs, _, _)| xs);
         }
         if example.is_none()
             && !rule.definitions.is_empty()
-            && (!checks.is_empty() || rule.guard.is_some() || rule.actual != rule.expected)
+            && (induction
+                || !checks.is_empty()
+                || rule.guard.is_some()
+                || rule.actual != rule.expected)
         {
-            match crate::decision::reduce(dir, f, &rule, checks) {
+            match crate::decision::reduce(dir, f, &rule, checks, target.exit.as_ref()) {
                 Ok(reduction) => {
                     report["decisions"] = json!({"nodes":reduction.nodes,"steps":reduction.steps});
                     example = reduction.counterexample;
@@ -212,6 +230,21 @@ impl Assessment<'_> {
                         .map(|(n, v)| format!("{n} = {v}"))
                         .collect::<Vec<_>>()
                         .join(", ");
+                    if induction {
+                        report["message"] = json!(format!(
+                            "Loop obligation failed for {arguments}. {}",
+                            o.description
+                        ));
+                        report["induction"]["failed"] =
+                            json!({"state":xs,"condition":o.description});
+                        return Ok(report);
+                    }
+                    if o.description == "loop must exit within the unroll limit" {
+                        report["message"] =
+                            json!(format!("For {arguments} the loop exceeds the proof bound"));
+                        report["bound_example"] = json!({"inputs":xs});
+                        return Ok(report);
+                    }
                     report["verdict"] = json!("refuted");
                     report["message"] = json!(format!("Failed for {arguments}. {}", o.description));
                     report["example"] = json!({"inputs":xs,"violated":o.description});
@@ -221,6 +254,13 @@ impl Assessment<'_> {
             let a = evaluate::run(&rule.actual, &xs).context("cannot evaluate the result")?;
             let b = evaluate::run(&rule.expected, &xs).context("cannot evaluate the contract")?;
             ensure!(a != b, "circuit counterexample did not reproduce");
+            if induction {
+                ensure!(evaluate::run(&exit, &xs) == Some(1), "invalid loop exit");
+                report["message"] = json!("The invariant does not imply the result at loop exit");
+                report["induction"]["failed"] =
+                    json!({"state":xs,"condition":"exit implies result"});
+                return Ok(report);
+            }
             let actual = evaluate::run(&f.body, &xs)
                 .context("counterexample escaped the supported fragment")?;
             report["verdict"] = json!("refuted");
