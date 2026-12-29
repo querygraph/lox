@@ -571,3 +571,108 @@ fn two_actors_distinguish_memory_orders() {
         assert!(bad.get("witness_evidence").is_none());
     }
 }
+
+#[test]
+#[ignore = "requires FTLC and both AnTT kernels"]
+fn verify_assessments_rebuilds_positive_and_negative_evidence() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let header = dir.join("value.h");
+    fs::write(&header, "#define OFFSET 7u\n").unwrap();
+    let source = r#"#include "value.h"
+//@ returns x + 7u
+unsigned good(unsigned x) { return x + OFFSET; }
+//@ returns x
+unsigned bad(unsigned x) { return x + 1u; }
+"#;
+    fs::write(dir.join("case.cpp"), source).unwrap();
+    let build = dir.join("saved");
+    let assess = ["assess", "case.cpp", "--out", "saved"];
+    let verify = ["verify", "case.cpp", "saved"];
+    let saved = run(dir, &assess, 1);
+    assert_eq!(saved["functions"][0]["verdict"], "proved");
+    assert_eq!(saved["functions"][1]["verdict"], "refuted");
+    assert!(saved["unit"]["sha256"].is_string());
+    assert!(saved["inputs"]["value.h"].is_string());
+    let replay = run(dir, &verify, 1);
+    assert_eq!(replay["verified"], "saved");
+    assert_eq!(replay["verdicts"], saved["verdicts"]);
+    let report = build.join("report.json");
+    let saved_bytes = fs::read(&report).unwrap();
+    let write =
+        |value: &Value| fs::write(&report, serde_json::to_vec_pretty(value).unwrap()).unwrap();
+    let reject = |why: &str| {
+        let fail = run(dir, &verify, 2);
+        assert_eq!(fail["status"], "inconclusive");
+        assert!(fail["error"].as_str().unwrap().contains(why), "{fail}");
+    };
+    let extra = build.join("other");
+    fs::write(&extra, b"unexpected").unwrap();
+    reject("inventory");
+    fs::remove_file(extra).unwrap();
+    let unit = build.join("unit.o");
+    let original = fs::read(&unit).unwrap();
+    fs::write(&unit, b"changed").unwrap();
+    reject("unit changed");
+    fs::write(unit, original).unwrap();
+    let mut missing = saved.clone();
+    missing["functions"].as_array_mut().unwrap().pop();
+    write(&missing);
+    reject("inventory");
+    write(&saved);
+    let mut moved = saved.clone();
+    moved["functions"][0]["project"] = json!("../saved/goal-0");
+    write(&moved);
+    reject("mismatched assessment project");
+    write(&saved);
+    let witness = build.join("goal-1/src/Goals.antt");
+    let original = fs::read_to_string(&witness).unwrap();
+    let forgery = original.replace(") Word.off\n", ") Word.on\n");
+    assert_ne!(forgery, original);
+    fs::write(&witness, &forgery).unwrap();
+    reject("files changed");
+    // Changing the stored digest too cannot make it agree with the source.
+    let mut forged = saved.clone();
+    forged["functions"][1]["witness_evidence"]["sha256"]["src/Goals.antt"] =
+        json!(format!("{:x}", Sha256::digest(forgery)));
+    write(&forged);
+    reject("differs from the fresh check");
+    fs::write(&witness, &original).unwrap();
+    let log = build.join("goal-0/kernels.log");
+    let original = fs::read_to_string(&log).unwrap();
+    let fake = original.replace("kernel: proved", "kernel: new");
+    fs::write(&log, &fake).unwrap();
+    let mut forged = saved.clone();
+    forged["functions"][0]["evidence"]["sha256"]["kernels.log"] =
+        json!(format!("{:x}", Sha256::digest(fake)));
+    write(&forged);
+    reject("kernel: proved");
+    fs::write(log, original).unwrap();
+    write(&saved);
+    fs::write(dir.join("case.cpp"), format!("{source}\n")).unwrap();
+    reject("source changed");
+    fs::write(dir.join("case.cpp"), source).unwrap();
+    fs::write(&header, "#define OFFSET 8u\n").unwrap();
+    reject("missing fresh evidence");
+    fs::write(header, "#define OFFSET 7u\n").unwrap();
+    assert_eq!(run(dir, &verify, 1)["verified"], "saved");
+    assert_eq!(fs::read(report).unwrap(), saved_bytes);
+
+    run(
+        dir,
+        &["assess", "case.cpp", "--only", "good", "--out", "positive"],
+        0,
+    );
+    let replay = run(
+        dir,
+        &["verify", "case.cpp", "positive", "--only", "good"],
+        0,
+    );
+    assert_eq!(replay["status"], "checked");
+    assert_eq!(replay["verified"], "positive");
+    assert_eq!(
+        run(dir, &["verify", "case.cpp", "positive"], 2)["status"],
+        "inconclusive"
+    );
+}

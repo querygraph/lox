@@ -56,7 +56,7 @@ enum Action {
     Check,
     /// Save FTLC units and evidence in a new directory.
     Build,
-    /// Repeat the check and compare the result with a saved build.
+    /// Repeat a saved build or C++ assessment using the same selection and contracts.
     Verify,
 }
 
@@ -71,7 +71,7 @@ struct Options {
     /// A C++ translation unit, an AnTT file, or a PluPlu checkout.
     #[arg(default_value = ".")]
     input: PathBuf,
-    /// Build directory for verify.
+    /// Build or assessment directory for verify.
     saved: Option<PathBuf>,
     /// Select a function, repeatable.
     #[arg(long, value_name = "NAME")]
@@ -158,6 +158,13 @@ fn compiler(opt: &Options) -> Result<PathBuf> {
 }
 
 fn artifacts(dir: &Path) -> Result<Value> {
+    ensure!(
+        dir.is_dir()
+            && !dir.is_symlink()
+            && dir.join("src").is_dir()
+            && !dir.join("src").is_symlink(),
+        "expected regular project directories"
+    );
     let mut hashes = json!({});
     for prefix in ["", "src"] {
         for entry in fs::read_dir(dir.join(prefix))? {
@@ -432,6 +439,19 @@ fn run(opt: &mut Options) -> Result<()> {
         .transpose()?;
     if matches!(opt.action, Action::Work | Action::Compare | Action::Status) {
         return reports::run(opt);
+    }
+    if opt.action == Action::Verify {
+        let saved = opt.saved.as_ref().context("verify takes INPUT BUILD_DIR")?;
+        let path = saved.join("report.json");
+        ensure!(opt.out.is_none(), "verify does not take --out");
+        ensure!(
+            path.is_file() && !path.is_symlink(),
+            "expected a saved report"
+        );
+        let report: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        if report["format"] == "lox-assessment-1" {
+            return assess::verify(opt, saved, report);
+        }
     }
     if matches!(
         opt.action,

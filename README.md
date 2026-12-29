@@ -140,9 +140,17 @@ file inventory.
   produce `generated.h` and `generated.cpp`. Native programs link only the FTLC
   units. `verify INPUT DIR` repeats extraction and proof with the same options
   and compares the files, compiler, theorem names and checker identities.
-* `--json` gives a machine-readable report. Exit 0 means the requested action
-  succeeded, 1 means AnTT refused the proof, and 2 means no result, including
-  unsupported syntax, missing tools, timeouts and stale builds.
+* `assess` checks inline contracts and companion specifications, with a
+  separate verdict for each selected definition. `--out DIR` saves the FTLC
+  unit, report, and a separate AnTT project for each claim. `verify FILE DIR`
+  accepts these directories too. Repeat the original selection, companion
+  and approval flags. Every selected function must have a proof or a
+  kernel-checked failure witness for replay to succeed.
+* `--json` gives a machine-readable report. Exit 0 means success. Exit 1
+  covers a refused proof, a refutation, an open rule or a failed review.
+  An exactly reproduced refutation keeps its original exit code 1 and has
+  a `verified` field. Exit 2 covers unsupported code, incomplete results,
+  missing tools, timeouts and stale evidence.
 
 The C++ reader accepts free functions, static methods and nonvirtual
 `const` methods. A method can read scalar fields of a live, initialized
@@ -261,6 +269,7 @@ even when a store writes the original value.
 
 ```sh
 lox assess tests/cpp/publication.cpp --only receive --out build/publication
+lox verify tests/cpp/publication.cpp build/publication --only receive
 lox assess tests/cpp/store_buffer.cpp --only right --out build/buffering
 ```
 

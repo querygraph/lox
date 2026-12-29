@@ -1,5 +1,7 @@
 //! A separate verdict for every requested definition. The editor checks
 //! source identity again before displaying any of these results.
+mod replay;
+
 use crate::{
     Action, Options, compiler, digest, frontend,
     outline::{self, Item},
@@ -201,14 +203,6 @@ impl Assessment<'_> {
                 .filter(|s| !s.starts_with("requires "))
                 .collect::<Vec<_>>()
         );
-        fs::create_dir(dir)?;
-        proof::project(
-            dir,
-            std::slice::from_ref(f),
-            Some(&rule.spec),
-            authored.as_deref(),
-        )?;
-        rule.goals(dir, f)?;
         let relative = dir.file_name().unwrap();
         report["project"] = json!(relative.to_str().unwrap());
         report["export"] = json!(f.name);
@@ -250,6 +244,20 @@ impl Assessment<'_> {
                 evaluate::witness(&f.inputs, &rule.actual, &rule.expected, Some(&result_guard))
                     .map(|(xs, _, _)| xs);
         }
+        fs::create_dir(dir)?;
+        // An authored equality proof may refer to the universal goal. A
+        // closed witness has a different type and no need for that proof.
+        proof::project(
+            dir,
+            std::slice::from_ref(f),
+            Some(&rule.spec),
+            if example.is_none() {
+                authored.as_deref()
+            } else {
+                None
+            },
+        )?;
+        rule.goals(dir, f)?;
         if example.is_some()
             || (!rule.definitions.is_empty()
                 && (target.exit.is_some()
@@ -494,15 +502,23 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
             digest(s),
         );
     }
+    let mut unit = Value::Null;
+    let mut headers = BTreeMap::new();
     let compiled = frontend::compile(&ftlc, path, &obj, false).and_then(|expanded| {
         let record = unit::read(path, &obj, false)?;
+        unit = json!({"sha256":digest(fs::read(&obj)?),"target":record.target,
+            "preprocessed_sha256":digest(&expanded)});
+        headers = record.headers.clone();
         for (header, hash) in record.headers {
             let name = header
                 .strip_prefix(path.parent().unwrap())
                 .unwrap_or(&header)
                 .to_str()
                 .context("header path")?;
-            inputs.insert(name.to_string(), hash);
+            ensure!(
+                inputs.insert(name.to_string(), hash).is_none(),
+                "ambiguous input {name}"
+            );
         }
         targets(&clang, path, &expanded, &items)
     });
@@ -532,6 +548,23 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
         fs::read(path)? == source.as_bytes(),
         "source changed during assessment"
     );
+    for (header, hash) in &headers {
+        ensure!(
+            digest(fs::read(header)?) == *hash,
+            "header changed during assessment: {}",
+            header.display()
+        );
+    }
+    for (file, initial) in [(&spec, &contract.spec), (&proof, &contract.proof)] {
+        ensure!(
+            match initial {
+                Some(text) => fs::read_to_string(file)? == *text,
+                None => !file.try_exists()?,
+            },
+            "companion changed during assessment: {}",
+            file.display()
+        );
+    }
     approved(opt, path, &mut rows)?;
     let status = if rows.iter().any(|r| {
         r["verdict"] == "refuted"
@@ -547,7 +580,7 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
     let verdicts = portable(filename, &rows);
     Ok(
         json!({"format":"lox-assessment-1","source":digest(&source),"file":filename,"ftlc":version.trim(),"compiler":digest(fs::read(ftlc)?),
-        "libclang":clang::get_version(),"inputs":inputs,"status":status,"functions":rows,"verdicts":verdicts}),
+        "libclang":clang::get_version(),"inputs":inputs,"unit":unit,"status":status,"functions":rows,"verdicts":verdicts}),
     )
 }
 
@@ -579,11 +612,38 @@ pub fn run(opt: &Options) -> Result<()> {
     fs::create_dir_all(&dir)?;
     let report = check(opt, &path, &dir)?;
     fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report)?)?;
+    print_report(opt, &path, &report)
+}
+
+/// Rebuild from the user's source and options. Never execute a path or
+/// compile a project taken from the saved report.
+pub fn verify(opt: &Options, dir: &Path, mut saved: Value) -> Result<()> {
+    ensure!(
+        !opt.stdin && !opt.suite && opt.export.is_empty(),
+        "unsupported arguments for a saved assessment"
+    );
+    replay::validate(dir, &saved)?;
+    let path = opt.input.canonicalize()?;
+    ensure!(
+        saved["source"] == digest(fs::read(&path)?),
+        "source changed since assessment"
+    );
+    let temp = tempfile::tempdir()?;
+    let fresh = check(opt, &path, temp.path())?;
+    replay::compare(dir, &saved, fresh)?;
+    saved["verified"] = json!(dir);
+    print_report(opt, &path, &saved)
+}
+
+fn print_report(opt: &Options, path: &Path, report: &Value) -> Result<()> {
     if opt.action == Action::Verdicts {
         println!("{}", report["verdicts"]);
     } else if opt.json {
         println!("{report}");
     } else {
+        if let Some(dir) = report["verified"].as_str() {
+            println!("Reproduced every assessment in {dir}");
+        }
         for r in report["functions"].as_array().unwrap() {
             println!(
                 "{}:{}  {}  {}  {}",
