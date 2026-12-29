@@ -14,6 +14,15 @@ pub fn run(e: &Expr, args: &[u64]) -> Option<u64> {
             let b = || run(xs.get(1)?, args);
             match op.trim_end_matches(|c: char| c.is_ascii_digit()) {
                 "choose" => run(xs.get(if a != 0 { 1 } else { 2 })?, args)?,
+                "fitsSum" => u64::from(crate::definedness::fits_sum(a != 0, b()? != 0)),
+                "fitsDifference" => {
+                    u64::from(crate::definedness::fits_difference(a != 0, b()? != 0))
+                }
+                "validQuotient" => u64::from(crate::definedness::valid_quotient(
+                    a != 0,
+                    b()? != 0,
+                    run(xs.get(2)?, args)? != 0,
+                )),
                 "validAccess" => u64::from(crate::lifetime::valid_access(
                     a != 0,
                     b()? != 0,

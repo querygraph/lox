@@ -110,6 +110,21 @@ impl Circuit {
                     "xor" => a.iter().zip(b()).map(|(&x, &y)| self.xor(x, y)).collect(),
                     "inv" => a.iter().map(|&x| self.inv(x)).collect(),
                     "nz" => vec![self.any(a)],
+                    "fitsSum" | "fitsDifference" => {
+                        let signs = if op == "fitsSum" {
+                            a[0]
+                        } else {
+                            self.inv(a[0])
+                        };
+                        let kept = self.inv(b()[0]);
+                        vec![self.or(signs, kept)]
+                    }
+                    "validQuotient" => {
+                        let higher = self.inv(b()[0]);
+                        let usual = self.inv(vs[2][0]);
+                        let representable = self.or(higher, usual);
+                        vec![self.and(a[0], representable)]
+                    }
                     "validAccess" | "validDelete" => {
                         let left = self.and(a[0], b()[0]);
                         vec![self.and(left, vs[2][0])]

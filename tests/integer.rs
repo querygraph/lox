@@ -111,3 +111,28 @@ fn signed_and_unsigned_endpoints_and_shift_counts() {
         }
     }
 }
+
+#[test]
+fn signed_predicates_match_all_signed_byte_pairs() {
+    use lox::definedness::{fits_difference, fits_sum, valid_quotient};
+    // Check the sign tests independently of the expression constructors.
+    // C++ promotes smaller operands before arithmetic. The two's complement
+    // sign criterion itself works at any word width.
+    for a in i8::MIN..=i8::MAX {
+        for b in i8::MIN..=i8::MAX {
+            let different = (a < 0) != (b < 0);
+            let changed = |z: i8| (z < 0) != (a < 0);
+            assert_eq!(
+                fits_sum(different, changed(a.wrapping_add(b))),
+                a.checked_add(b).is_some()
+            );
+            assert_eq!(
+                fits_difference(different, changed(a.wrapping_sub(b))),
+                a.checked_sub(b).is_some()
+            );
+            let ok = valid_quotient(b != 0, a == i8::MIN, b == -1);
+            assert_eq!(ok, a.checked_div(b).is_some());
+            assert_eq!(ok, a.checked_rem(b).is_some());
+        }
+    }
+}

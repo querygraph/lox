@@ -269,6 +269,10 @@ fn arithmetic_checks_promotions_overflow_and_undefined_division() {
         "refuted",
     );
     assert_eq!(overflow["example"]["inputs"], json!([2147483647]));
+    let lower = "//@ requires x > (-2147483647-1)\n//@ returns x - 1\nint f(int x){--x;return x;}";
+    assess(lower, "f", "proved");
+    let underflow = assess(&lower.replace("x > ", "x >= "), "f", "refuted");
+    assert_eq!(underflow["example"]["inputs"], json!([2147483648u32]));
     let divide = "//@ requires d != 0 && !(x == (-2147483647-1) && d == -1)\n//@ returns x / d\nint f(int x,int d){return x/d;}";
     assess(divide, "f", "proved");
     let min = assess(
@@ -283,6 +287,14 @@ fn arithmetic_checks_promotions_overflow_and_undefined_division() {
             .contains("x = -2147483648, d = -1"),
         "{min}"
     );
+    let signed_rem = divide.replace("x / d", "x % d").replace("x/d", "x%d");
+    assess(&signed_rem, "f", "proved");
+    let rem_overflow = assess(
+        &signed_rem.replace(" && !(x == (-2147483647-1) && d == -1)", ""),
+        "f",
+        "refuted",
+    );
+    assert_eq!(rem_overflow["example"]["inputs"], min["example"]["inputs"]);
     let bad = "//@ returns x * 2\nint f(int x){return x * 2;}";
     assert!(
         assess(bad, "f", "refuted")["message"]

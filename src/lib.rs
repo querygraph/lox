@@ -2,6 +2,7 @@
 //! Keep libclang, files, subprocesses and report formats in the CLI.
 #![forbid(unsafe_code)]
 
+pub mod definedness;
 pub mod evaluate;
 pub mod integer;
 pub mod ir;

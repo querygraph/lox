@@ -31,6 +31,17 @@ cmp1 x y rest = choose x (choose y rest off) (choose y on rest)
 abbrev pub eq1 : Bit → Bit → Bit
 eq1 x y = inv1 (xor1 x y)
 
+-- Signed add and subtract compare the signs of both inputs and of
+-- the left input versus the result. Remainder uses validQuotient too.
+abbrev pub fitsSum : Bit → Bit → Bit
+fitsSum different changed = or1 different (inv1 changed)
+
+abbrev pub fitsDifference : Bit → Bit → Bit
+fitsDifference different changed = or1 (inv1 different) (inv1 changed)
+
+abbrev pub validQuotient : Bit → Bit → Bit → Bit
+validQuotient nonzero minimum minusOne = and1 nonzero (or1 (inv1 minimum) (inv1 minusOne))
+
 -- The frontend chooses object identities and emits these checks on
 -- the path of each access, release and scope exit.
 abbrev pub validAccess : Bit → Bit → Bit → Bit

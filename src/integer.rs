@@ -115,7 +115,7 @@ fn divide(name: &str, x: Expr, y: Expr, signed: bool) -> Checked {
     }
     let min = op(1, "eq", x.clone(), Expr::lit(n, 1u64 << (n - 1)));
     let minus_one = op(1, "eq", y.clone(), Expr::lit(n, mask(n)));
-    let ok = nonzero.both(min.both(minus_one).not_bit());
+    let ok = Expr::app(1, "validQuotient", vec![nonzero, min, minus_one]);
     let negative = if name == "/" {
         op(1, "xor", high(x.clone()), high(y.clone()))
     } else {
@@ -173,13 +173,13 @@ pub fn apply(name: &str, n: u8, x: Expr, y: Expr, signed: bool) -> Result<Checke
         let a = high(x);
         let b = high(y);
         let different = op(1, "xor", a.clone(), b);
-        let risk = if name == "+" {
-            different.not_bit()
-        } else {
-            different
-        };
         let changed = op(1, "xor", a, high(value.clone()));
-        let ok = risk.both(changed).not_bit();
+        let test = if name == "+" {
+            "fitsSum"
+        } else {
+            "fitsDifference"
+        };
+        let ok = Expr::app(1, test, vec![different, changed]);
         return Ok(checked(
             value,
             ok,

@@ -255,8 +255,12 @@ in range. A signed right shift rounds down. Signed arithmetic must fit and
 [division and remainder](https://eel.is/c++draft/expr.mul) require a nonzero
 divisor and a representable quotient. For example, an unguarded signed
 increment fails at the maximum input. Unsigned addition wraps.
+The [signed predicates](src/definedness.rs) test operand and result signs,
+a zero divisor and the exceptional quotient. Rattle checks the Boolean
+laws. A separate [exhaustive test](tests/integer.rs) compares all 65,536
+signed byte pairs against Rust's checked arithmetic.
 
-Lox declines ambiguous overloads, writes through references, indirect
+Lox declines ambiguous overloads, writes through reference parameters, indirect
 calls and recursion. A proof can stay open when the decision diagram
 exceeds its budget. The decision procedure handles multiplication via
 shifted partial products and division via a restoring divider. It shares
@@ -410,7 +414,7 @@ the replay. The parser stays in Lox.
 | `make lox-test` | Rust tests and live C++ checks with FTLC and both AnTT kernels |
 | `make lox-interop` | Edit and repair a real C++ rule, then run Rox work and compare on native and portable reports |
 | `make lox-prove` | The Lox library and its three Rats dependencies together, then native tests and direct contracts with deliberate faults in shared and local code |
-| `make lox-rox` | Safety, absence of panics, termination and every `//@` rule in the three Rats crates and the Lox lifetime and synchronization predicates |
+| `make lox-rox` | Safety, absence of panics, termination and every `//@` rule in the three Rats crates and the Lox signed arithmetic, lifetime and synchronization predicates |
 | `make lox-rattle` | Everything in `lox-prove` plus the shared compatibility probes, recorded in `target/rattle.json` |
 | `make lox-den` | The four package proofs and a standalone Rats script fetched from a signed Den |
 | `make lox-features` | Exercise C++ examples and failing edits with FTLC and both AnTT kernels |
@@ -447,7 +451,8 @@ Use a prepared Rat 0.3.0 installation with the Rattle revision in
 install Rox at `.tools/rox/bin/rox`, put it on PATH or set `ROX=/path/to/rox`.
 The shared checker validates the source digests, prover, target, functions
 and rules before Lox saves `target/layout.rs.rox.json`,
-`target/flow.rs.rox.json`, `target/script.rs.rox.json`, `target/lifetime.rs.rox.json`
+`target/flow.rs.rox.json`, `target/script.rs.rox.json`,
+`target/definedness.rs.rox.json`, `target/lifetime.rs.rox.json`
 and `target/synchronization.rs.rox.json`.
 
 ### Check the proof list with a Den script
@@ -487,11 +492,13 @@ The Rats tests expose those lines in a temporary Rust-dialect package
 and check that the function bodies stay unchanged. The tests require the
 specific proof failures for a wrong left-shift boundary, a skipped statement
 that affects control flow, a checker that accepts missing evidence, an
-unpaired delete and synchronization without an acquire.
+unpaired delete, the exceptional signed quotient and synchronization
+without an acquire.
 
 The library proof checks Rattle's generated obligations. The functional
-contracts cover twelve shared functions and six local lifetime and
-synchronization predicates. Rox checks 29 shared and 13 local rules. The host CLI, libclang, files,
+contracts cover twelve shared functions and nine local arithmetic, lifetime
+and synchronization predicates. Rox checks 29 shared and 20 local rules.
+The host CLI, libclang, files,
 subprocesses, report handling and correspondence between Rust and C++
 semantics remain outside these proofs.
 

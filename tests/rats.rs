@@ -79,6 +79,17 @@ fn local_contracts(source: &str, good: &str, bad: &str, goal: &str) -> Result<()
 
 #[test]
 #[ignore = "requires Rat with offline Rattle"]
+fn definedness_laws() -> Result<()> {
+    local_contracts(
+        include_str!("../src/definedness.rs"),
+        "nonzero && (!minimum || !minus_one)\n}",
+        "nonzero\n}",
+        "valid_quotient-returns-clause-exact",
+    )
+}
+
+#[test]
+#[ignore = "requires Rat with offline Rattle"]
 fn lifetime_laws() -> Result<()> {
     local_contracts(
         include_str!("../src/lifetime.rs"),
@@ -346,6 +357,7 @@ fn rox() -> Result<()> {
         "flow.rs.rox.json",
         "layout.rs.rox.json",
         "script.rs.rox.json",
+        "definedness.rs.rox.json",
         "lifetime.rs.rox.json",
         "synchronization.rs.rox.json",
     ];
@@ -357,7 +369,7 @@ fn rox() -> Result<()> {
                 checker.args(["--crate", &format!("crates/{name}"), "--out"]);
                 run(checker.arg(target.join(report)))?;
             }
-            for module in ["lifetime", "synchronization"] {
+            for module in ["definedness", "lifetime", "synchronization"] {
                 let mut checker = cargo(rats, target, "run");
                 checker.args(["--quiet", "--bin", "check-rox", "--"]);
                 checker.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("src/{module}.rs")));
