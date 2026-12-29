@@ -377,3 +377,106 @@ int main() {
         serde_json::json!(["new", "proved"])
     );
 }
+
+#[test]
+#[ignore = "requires PluPlu, FTLC and both kernels"]
+fn actual_reader_and_fast_kernel_preconditions() {
+    let src = PathBuf::from(env::var_os("PLUPLU").unwrap())
+        .join("src")
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let path = |file: &str| src.join(file).to_str().unwrap().to_owned();
+    let skip = lox(
+        dir,
+        &[
+            "assess",
+            &path("fast.h"),
+            "--only",
+            "FK::skipped",
+            "--safety-only",
+        ],
+        0,
+    );
+    assert_eq!(skip["functions"][0]["scope"], "safety");
+    let reader = lox(
+        dir,
+        &[
+            "assess",
+            &path("reader.cpp"),
+            "--only",
+            "Worker::hexval",
+            "--only",
+            "lit_mask",
+            "--safety-only",
+        ],
+        0,
+    );
+    assert_eq!(reader["functions"].as_array().unwrap().len(), 2);
+    for r in reader["functions"].as_array().unwrap() {
+        assert_eq!(r["scope"], "safety");
+        assert_eq!(
+            r["evidence"]["kernels"],
+            serde_json::json!(["new", "proved"])
+        );
+    }
+    // These are unrestricted function inputs, with no claim that a real
+    // caller of either helper supplies an invalid shift count.
+    for (file, name, args) in [
+        ("fast.h", "FK::spot", [0, 64]),
+        ("prelude.h", "Prelude::op", [32, 0]),
+    ] {
+        let bad = lox(
+            dir,
+            &["assess", &path(file), "--only", name, "--safety-only"],
+            1,
+        );
+        let r = &bad["functions"][0];
+        assert_eq!(r["verdict"], "refuted");
+        assert_eq!(r["example"]["inputs"], serde_json::json!(args));
+        assert!(
+            r["example"]["violated"]
+                .as_str()
+                .unwrap()
+                .contains("shift count")
+        );
+        assert_eq!(
+            r["witness_evidence"]["kernels"],
+            serde_json::json!(["new", "proved"])
+        );
+    }
+    let source = format!("#include \"{}\"\n", path("fast.h"))
+        + r#"
+//@ requires drop < 64u
+//@ safe
+u64 locate(u64 key, u32 drop) { return FK::spot(key, drop); }
+//@ requires o < 32u
+//@ returns (p.native & (1u << o)) != 0u
+bool enabled(const Prelude &p, u32 o) { return p.op(o); }
+"#;
+    fs::write(dir.join("guarded.cpp"), source).unwrap();
+    let guarded = lox(dir, &["assess", "guarded.cpp"], 0);
+    assert_eq!(guarded["functions"][1]["scope"], "result_and_safety");
+
+    // The implementation dispatches on three ASCII ranges. The independent
+    // result rule folds case and handles the decimal digits separately.
+    let digits = format!("#include \"{}\"\n", path("reader.cpp"))
+        + r#"
+//@ returns (c >= 48 && c <= 57) ? c - 48 : ((c | 32) >= 97 && (c | 32) <= 102) ? (c | 32) - 87 : -1
+int digit(unsigned char c) { return Worker::hexval(c); }
+"#;
+    fs::write(dir.join("digits.cpp"), &digits).unwrap();
+    let ok = lox(dir, &["assess", "digits.cpp"], 0);
+    assert_eq!(
+        ok["functions"][0]["rule"]["contract"]["inputs"],
+        serde_json::json!([8])
+    );
+    fs::write(dir.join("digits.cpp"), digits.replace("- 87", "- 86")).unwrap();
+    let off = lox(dir, &["assess", "digits.cpp"], 1);
+    let r = &off["functions"][0];
+    assert_eq!(r["verdict"], "refuted");
+    let c = r["example"]["inputs"][0].as_u64().unwrap();
+    assert!((65..=70).contains(&c) || (97..=102).contains(&c));
+    assert_eq!(r["example"]["result"], (c | 32) - 87);
+}

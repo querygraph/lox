@@ -808,3 +808,69 @@ bool yes() { return true; }
     let code = fs::read_to_string(dir.join("compiled/generated.cpp")).unwrap();
     assert!(code.contains("five()"));
 }
+
+#[test]
+#[ignore = "requires FTLC, deliberately no kernels"]
+fn inventory_preserves_editor_locations_and_makes_no_proof_claim() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("attrs.h"),"#define FAST inline __attribute__((always_inline))\nFAST unsigned foreign(unsigned x){return x;}\n").unwrap();
+    let code = r#"#include "attrs.h"
+// non-ASCII prefix π
+//@ returns x
+FAST unsigned value(unsigned x) { return x; }
+unsigned by(unsigned x, unsigned y) { return x/y; }
+void release(unsigned i) { unsigned *p = new unsigned(i); delete p; }
+unsigned indirect(unsigned *p) { return *p; }
+"#;
+    fs::write(dir.join("case.cpp"), code).unwrap();
+    let outline = run(dir, &["functions", "case.cpp"], 0);
+    let rows = outline["functions"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    let item = &rows[0];
+    assert_eq!(item["id"], "value");
+    assert_eq!(item["rules"], json!(["returns x"]));
+    let range = |name: &str| {
+        let r = &item[name];
+        &code[r[0].as_u64().unwrap() as usize..r[1].as_u64().unwrap() as usize]
+    };
+    assert_eq!(range("nameBytes"), "value");
+    assert!(range("bytes").starts_with("FAST unsigned value"));
+    let out = Command::new(env!("CARGO_BIN_EXE_lox"))
+        .current_dir(dir)
+        .env("ANTT", dir.join("absent"))
+        .env("ANTT_CORE", dir.join("absent-core"))
+        .env_remove("ANTT_CONTAINER")
+        .env_remove("LOX_ANTT_IMAGE")
+        .args(["coverage", "case.cpp", "--out", "scan", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let saved: Value =
+        serde_json::from_slice(&fs::read(dir.join("scan/coverage.json")).unwrap()).unwrap();
+    assert_eq!(saved, data);
+    assert_eq!(fs::read_dir(dir.join("scan")).unwrap().count(), 1);
+    assert_eq!(data["format"], "lox-coverage-1");
+    assert_eq!(data["proof"], false);
+    assert_eq!(
+        data["counts"],
+        json!({"word":1,"conditional":1,"safety":1,"unsupported":1})
+    );
+    assert!(
+        data["rows"][1]["obligations"][0]
+            .as_str()
+            .unwrap()
+            .contains("divisor")
+    );
+    assert!(data["rows"][3]["word_error"].is_string());
+    for row in data["rows"].as_array().unwrap() {
+        assert!(row.get("verdict").is_none() && row.get("evidence").is_none());
+    }
+    assert_eq!(
+        run(dir, &["coverage", "case.cpp", "--only", "value"], 0)["definitions"],
+        1
+    );
+    run(dir, &["coverage", "case.cpp", "--only", "missing"], 2);
+    run(dir, &["coverage", "case.cpp", "--out", "scan"], 2);
+}

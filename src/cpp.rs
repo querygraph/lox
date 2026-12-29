@@ -24,7 +24,8 @@ pub struct Definition {
     pub instances: BTreeSet<String>,
     pub nodes: usize,
     pub calls: BTreeSet<String>,
-    pub word_error: Option<String>,
+    #[serde(flatten)]
+    pub analysis: crate::coverage::Analysis,
 }
 
 #[derive(Default)]
@@ -166,10 +167,7 @@ impl Visitor<'_> {
                 instances: BTreeSet::new(),
                 nodes: self.tree.nodes.len() - begin,
                 calls: BTreeSet::new(),
-                word_error: frontend::analyze(c)
-                    .and_then(frontend::Translation::into_total)
-                    .err()
-                    .map(|e| format!("{e:#}")),
+                analysis: crate::coverage::Analysis::new(frontend::inventory(c)),
             });
         d.instances.insert(self.unit.into());
         d.calls.extend(own);
@@ -178,7 +176,13 @@ impl Visitor<'_> {
 }
 
 impl Coverage {
-    pub fn inspect(&mut self, root: Entity<'_>, text: &str, path: &Path, out: &Path) -> Result<()> {
+    pub fn inspect(
+        &mut self,
+        root: Entity<'_>,
+        text: &str,
+        path: &Path,
+        out: Option<&Path>,
+    ) -> Result<()> {
         let file = path.file_name().unwrap().to_str().unwrap();
         let mut visitor = Visitor {
             coverage: self,
@@ -194,11 +198,13 @@ impl Coverage {
             visitor.visit(c, &mut BTreeSet::new())?;
         }
         ensure!(!visitor.tree.nodes.is_empty(), "no typed nodes for {file}");
-        fs::write(out.join(format!("{file}.ii")), text)?;
-        serde_json::to_writer(
-            std::io::BufWriter::new(fs::File::create(out.join(format!("{file}.ast.json")))?),
-            &visitor.tree,
-        )?;
+        if let Some(out) = out {
+            fs::write(out.join(format!("{file}.ii")), text)?;
+            serde_json::to_writer(
+                std::io::BufWriter::new(fs::File::create(out.join(format!("{file}.ast.json")))?),
+                &visitor.tree,
+            )?;
+        }
         self.units += 1;
         Ok(())
     }
@@ -214,7 +220,7 @@ impl Coverage {
         let info = serde_json::json!({
             "units":self.units,"typed_nodes":self.kinds.values().sum::<usize>(),
             "definitions":defs.len(),"definition_kinds":groups,"node_kinds":self.kinds,
-            "word_candidates":defs.iter().filter(|f|f.word_error.is_none()).count(),
+            "word_candidates":defs.iter().filter(|f|f.analysis.word_error.is_none()).count(),
         });
         fs::write(
             dir.join("definitions.json"),

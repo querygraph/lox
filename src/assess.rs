@@ -11,11 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use clang::Clang;
-use lox::{
-    evaluate,
-    ir::{Expr, Function},
-    reverse,
-};
+use lox::{evaluate, ir::Expr, reverse};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
@@ -38,21 +34,18 @@ fn arguments(inputs: &[frontend::Input], xs: &[u64]) -> String {
         .join(", ")
 }
 
-struct Target {
+pub(super) struct Target {
     concurrency: Option<Value>,
-    code: Function,
-    params: Vec<String>,
-    inputs: Vec<frontend::Input>,
-    output_signed: bool,
-    output_void: bool,
-    standard: Vec<frontend::StandardParam>,
-    instances: Vec<String>,
-    checks: Vec<frontend::Obligation>,
-    domain: Vec<String>,
-    exit: Option<Expr>,
+    pub translation: frontend::Translation,
 }
 
-fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec<Result<Target>>> {
+pub(super) fn targets(
+    clang: &Clang,
+    path: &Path,
+    text: &str,
+    items: &[Item],
+    inventory: bool,
+) -> Result<Vec<Result<Target>>> {
     frontend::parse(clang, text, |root, _| {
         let candidates = outline::functions(root)
             .into_iter()
@@ -86,7 +79,10 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                     .filter_map(|s| s.strip_prefix("concurrent "))
                     .collect::<Vec<_>>();
                 let (t, concurrency) = match concurrent.as_slice() {
-                    [] => (frontend::for_rules(clang, *f, &item.rules)?, None),
+                    [] => (
+                        frontend::for_rules(clang, *f, &item.rules, inventory)?,
+                        None,
+                    ),
                     [peer] => {
                         ensure!(
                             item.rules.iter().all(|s| s.starts_with("concurrent ")
@@ -100,19 +96,9 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                     }
                     _ => bail!("expected a single concurrent partner"),
                 };
-                let params = t.inputs.iter().map(|p| p.path.clone()).collect();
                 Ok(Target {
                     concurrency,
-                    code: t.code,
-                    inputs: t.inputs,
-                    output_signed: t.output_signed,
-                    output_void: t.output_void,
-                    standard: t.standard,
-                    instances: t.instances,
-                    checks: t.obligations,
-                    domain: t.domain,
-                    exit: t.exit,
-                    params,
+                    translation: t,
                 })
             })
             .collect())
@@ -132,7 +118,12 @@ struct Assessment<'a> {
 }
 
 impl Assessment<'_> {
-    fn judge(&self, item: &Item, mut target: Target, dir: &Path) -> Result<Value> {
+    fn judge(&self, item: &Item, selected: Target, dir: &Path) -> Result<Value> {
+        let Target {
+            concurrency,
+            translation: mut target,
+        } = selected;
+        let params = target.inputs.iter().map(|p| &p.path).collect::<Vec<_>>();
         let mut authored = self.proof.clone();
         let f = &mut target.code;
         let mut promise = item.rules.clone();
@@ -162,7 +153,7 @@ impl Assessment<'_> {
             )?
         } else {
             ensure!(
-                target.checks.is_empty(),
+                target.obligations.is_empty(),
                 "conditional safety requires an inline contract"
             );
             let text = if let Some(spec) = &self.spec {
@@ -195,7 +186,7 @@ impl Assessment<'_> {
         };
         let safety_only = rule.kind == Kind::Safety;
         let output = (!target.output_void).then_some(f.body.bits);
-        let contract = json!({"rules":promise,"signature":item.signature,"parameters":target.params,"domain":target.domain,"inputs":f.inputs,"types":target.inputs,"output":output,"output_signed":target.output_signed,"spec":rule.spec});
+        let contract = json!({"rules":promise,"signature":item.signature,"parameters":params,"domain":target.domain,"inputs":f.inputs,"types":target.inputs,"output":output,"output_signed":target.output_signed,"spec":rule.spec});
         let rule_hash = digest(serde_json::to_vec(&contract)?);
         let mut report = result(item, "open", "AnTT has not proved the rule");
         report["scope"] = json!(if safety_only {
@@ -224,9 +215,9 @@ impl Assessment<'_> {
         let relative = dir.file_name().unwrap();
         report["project"] = json!(relative.to_str().unwrap());
         report["export"] = json!(f.name);
-        let checks = &mut target.checks;
-        let induction = target.exit.is_some() && target.concurrency.is_none();
-        if let Some(concurrency) = &target.concurrency {
+        let checks = &mut target.obligations;
+        let induction = target.exit.is_some() && concurrency.is_none();
+        if let Some(concurrency) = &concurrency {
             report["concurrency"] = concurrency.clone();
         }
         let exit = target.exit.clone().unwrap_or_else(|| Expr::lit(1, 1));
@@ -236,7 +227,7 @@ impl Assessment<'_> {
             .unwrap_or_else(|| Expr::lit(1, 1))
             .both(exit.clone());
         if induction {
-            report["induction"] = json!({"universal":target.params.iter().filter(|n|n.starts_with("lox_head_")).collect::<Vec<_>>(),"measure":"unsigned strict decrease"});
+            report["induction"] = json!({"universal":params.iter().filter(|n|n.starts_with("lox_head_")).collect::<Vec<_>>(),"measure":"unsigned strict decrease"});
         }
         for mut c in rule.safety.iter().cloned() {
             c.condition = Expr::branch(exit.clone(), c.condition, Expr::lit(1, 1));
@@ -548,7 +539,7 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
                 "ambiguous input {name}"
             );
         }
-        targets(&clang, path, &expanded, &items)
+        targets(&clang, path, &expanded, &items, false)
     });
     let mut rows = Vec::new();
     match compiled {

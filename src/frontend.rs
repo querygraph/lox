@@ -66,7 +66,8 @@ pub fn compile_in(
 
 mod lower;
 pub use lower::{
-    Input, Obligation, StandardParam, Translation, analyze, for_rules, instance, standard_class,
+    Input, Obligation, StandardParam, Translation, analyze, for_rules, instance, inventory,
+    standard_class,
 };
 
 fn find<'a>(scope: Entity<'a>, target: &str, found: &mut Vec<Entity<'a>>) {

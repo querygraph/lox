@@ -483,11 +483,20 @@ pub fn analyze(f: Entity) -> Result<Translation> {
     translate(f, None, false)
 }
 
-pub fn for_rules(clang: &clang::Clang, f: Entity, rules: &[String]) -> Result<Translation> {
+pub fn inventory(f: Entity) -> Result<Translation> {
+    translate(f, None, true)
+}
+
+pub fn for_rules(
+    clang: &clang::Clang,
+    f: Entity,
+    rules: &[String],
+    inventory: bool,
+) -> Result<Translation> {
     translate(
         f,
         induction::plan(clang, f, rules)?,
-        rules.iter().any(|r| r == "safe"),
+        inventory || rules.iter().any(|r| r == "safe"),
     )
 }
 

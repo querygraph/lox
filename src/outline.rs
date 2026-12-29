@@ -23,6 +23,13 @@ pub struct Item {
     pub rules: Vec<String>,
 }
 
+// libclang bases Entity::is_in_main_file on the start of the range.
+// With a leading attribute macro from a header that location can point
+// to the macro's spelling. The name token still belongs to this buffer.
+fn local(c: Entity<'_>) -> bool {
+    c.is_in_main_file() || c.get_location().is_some_and(|name| name.is_in_main_file())
+}
+
 pub fn walk<'a>(entity: Entity<'a>, found: &mut Vec<Entity<'a>>) {
     if cpp::callable(entity) {
         found.push(entity);
@@ -30,7 +37,7 @@ pub fn walk<'a>(entity: Entity<'a>, found: &mut Vec<Entity<'a>>) {
     if entity.get_kind() == K::CallExpr
         && let Some(def) = entity.get_reference().and_then(|f| f.get_definition())
         && matches!(def.get_kind(), K::Method | K::FunctionDecl)
-        && def.is_in_main_file()
+        && local(def)
         && def.get_template().is_some()
         && frontend::instance(def).is_ok()
         && !found.contains(&def)
@@ -38,7 +45,7 @@ pub fn walk<'a>(entity: Entity<'a>, found: &mut Vec<Entity<'a>>) {
         found.push(def);
     }
     for c in entity.get_children() {
-        if c.is_in_main_file() {
+        if local(c) {
             walk(c, found);
         }
     }
@@ -56,7 +63,7 @@ pub fn identifier(f: Entity) -> String {
 pub fn functions(root: Entity<'_>) -> Vec<Entity<'_>> {
     let mut found = Vec::new();
     for c in root.get_children() {
-        if c.is_in_main_file() {
+        if local(c) {
             walk(c, &mut found);
         }
     }

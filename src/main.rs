@@ -4,6 +4,7 @@ mod assess;
 mod circuit;
 mod claims;
 mod concurrent;
+mod coverage;
 mod cpp;
 mod decision;
 mod frontend;
@@ -36,6 +37,8 @@ use std::{
 enum Action {
     /// Provide the C++ model requested by Rat from a project snapshot.
     Claims,
+    /// Inventory the C++ bodies Lox can translate, without running any proof.
+    Coverage,
     /// Review unfinished claims from a verdicts-1 report.
     Work,
     /// Compare an independent baseline with a second set of verdicts.
@@ -269,7 +272,7 @@ fn build(opt: &Options, dir: &Path, snapshot: Option<&claims::Snapshot>) -> Resu
         };
         let models = frontend::parse(&clang, &text, |root, parsed| {
             if source.is_dir() {
-                coverage.inspect(root, parsed, path, dir)?;
+                coverage.inspect(root, parsed, path, Some(dir))?;
             }
             frontend::select(root, &targets)
         })
@@ -439,6 +442,9 @@ fn run(opt: &mut Options) -> Result<()> {
         "--safety-only applies to C++ assessments"
     );
 
+    if opt.action == Action::Coverage {
+        return coverage::run(opt);
+    }
     let request = if opt.action == Action::Claims {
         Some(claims::request(opt)?)
     } else {

@@ -337,6 +337,37 @@ finite fragment.
 
 ### Coverage and executable AnTT
 
+Run `lox coverage ../pluplu` for the active FTLC translation units or
+`lox coverage file.cpp --json` for a single editor buffer saved to disk.
+`--only NAME` restricts the inventory, and `--out DIR` writes
+`coverage.json`. No AnTT installation is required. The report is marked
+`lox-coverage-1` with `proof: false` and has no verdicts.
+
+| Model | What the reader found |
+| --- | --- |
+| `word` | A word body with no pending safety conditions |
+| `conditional` | A translation requiring additional conditions, such as bounds, induction or ordering |
+| `safety` | A supported `void` body suitable for a safety claim |
+| `unsupported` | A reason the translation stopped |
+
+The project inventory groups repeated header definitions by source location,
+signature and expanded body. A file inventory follows editor locations and
+takes inline loop and concurrency annotations into account. Coverage measures
+translation, independent of whether a contract is present or provable.
+
+On the Apple silicon FTLC build of PluPlu `97618d1`, 20 units contained
+1,307 definitions. The inventory found 39 word bodies, six conditional
+ones, three for safety only and 1,259 outside the fragment. Three of the
+word bodies are platform-dependent branches. The portable project profile
+selects 36. These counts can change with the compiler target and checkout.
+
+The live regression also checks the original definitions of `FK::skipped`,
+`Worker::hexval` and `lit_mask` for safety, and a case-folding specification
+for `Worker::hexval` on all 256 bytes. Checking `FK::spot` and
+`Prelude::op` without a precondition exposes out-of-range shift counts of
+64 and 32 respectively. The guarded clients pass. A failing input to an
+isolated helper does not establish that a caller supplies that value.
+
 In a project build, `definitions.json` lists each definition and its first
 translation error in `word_error`. A null error means the reader can model
 the body. Check `report.json` for the selected claims and kernel results.
@@ -448,8 +479,8 @@ that affects control flow, a checker that accepts missing evidence, an
 unpaired delete and synchronization without an acquire.
 
 The library proof checks Rattle's generated obligations. The functional
-contracts cover nine shared functions and six local lifetime and synchronization
-predicates. The host CLI, libclang, files,
+contracts cover twelve shared functions and six local lifetime and
+synchronization predicates. Rox checks 29 shared and 13 local rules. The host CLI, libclang, files,
 subprocesses, report handling and correspondence between Rust and C++
 semantics remain outside these proofs.
 
