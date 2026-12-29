@@ -1118,3 +1118,42 @@ fn receiver_postconditions_join_each_return_and_keep_the_entry_snapshot() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires FTLC"]
+fn compile_time_constants_have_closed_initializers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let header = r#"
+const unsigned WIDTH = 5u;
+struct Flags {
+    static constexpr unsigned TOP = 1u << (WIDTH - 1u);
+    static unsigned bit(unsigned x) { return x & TOP; }
+};
+"#;
+    fs::write(dir.join("case.cpp"), header).unwrap();
+    run(dir, &["model", "case.cpp", "--only", "Flags::bit"], 0);
+    for declaration in [
+        "unsigned read(); const unsigned WIDTH = read();",
+        "unsigned live = 5u; const unsigned WIDTH = live;",
+        "volatile unsigned live = 5u; const unsigned WIDTH = live;",
+        "const unsigned WIDTH = WIDTH;",
+    ] {
+        let src = header
+            .replace("const unsigned WIDTH = 5u;", declaration)
+            .replace("static constexpr unsigned TOP = 1u << (WIDTH - 1u);", "")
+            .replace("x & TOP", "x & WIDTH");
+        fs::write(dir.join("case.cpp"), src).unwrap();
+        let unsupported = run(dir, &["coverage", "case.cpp", "--only", "Flags::bit"], 0);
+        let row = &unsupported["rows"][0];
+        assert_eq!(row["model"], "unsupported", "{row}");
+        let why = row["word_error"].as_str().unwrap();
+        assert!(
+            why.contains("constant")
+                || why.contains("unsupported reference")
+                || why.contains("volatile"),
+            "{row}"
+        );
+        run(dir, &["model", "case.cpp", "--only", "Flags::bit"], 2);
+    }
+}

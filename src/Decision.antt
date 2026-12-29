@@ -33,3 +33,22 @@ branch on = same
 pub assumeBit : (x : Bit) → Same (choose x x on) on
 assumeBit off = same
 assumeBit on = same
+
+-- A guard is first proved equal to its decision diagram. In the admitted
+-- case the remaining proof receives evidence that the diagram is on.
+pub guarded : (g t y : Bit) → Same g t → (Same t on → Same y on) → Same (sel g on y) on
+guarded off t y p f = same
+guarded on off y p f = f (λ i. sel (p i) on off)
+guarded on on y p f = f same
+
+-- If one edge is off, admission determines the input bit and the other
+-- edge must itself be on. Return both paths for the next reduction.
+pub forceLow : (x r : Bit) → Same (sel x r off) on → (Same x off × Same r on)
+forceLow off r p = (same, p)
+forceLow on off p = (λ i. sel (p i) on off, p)
+forceLow on on p = (λ i. sel (p i) on off, same)
+
+pub forceHigh : (x r : Bit) → Same (sel x off r) on → (Same x on × Same r on)
+forceHigh on r p = (same, p)
+forceHigh off off p = (p, p)
+forceHigh off on p = (p, same)

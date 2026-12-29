@@ -581,3 +581,94 @@ fn real_budget_transitions_and_vector_clear() {
         serde_json::json!(["new", "proved"])
     );
 }
+
+#[test]
+#[ignore = "requires PluPlu, native FTLC and both AnTT kernels"]
+fn reader_links_round_trip_with_a_six_bit_mark() {
+    let src = PathBuf::from(env::var_os("PLUPLU").unwrap())
+        .join("src")
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let reader = src.join("reader.cpp");
+    let client = include_str!("cpp/links.cpp");
+    let source = format!("#include \"{}\"\n{client}", reader.display());
+    fs::write(dir.join("links.cpp"), &source).unwrap();
+    let good = lox(
+        dir,
+        &[
+            "assess",
+            "links.cpp",
+            "--out",
+            "proof",
+            "--only",
+            "round_id",
+            "--only",
+            "round_mark",
+            "--only",
+            "within_range",
+        ],
+        0,
+    );
+    let rows = good["functions"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for r in rows {
+        assert_eq!(r["verdict"], "proved");
+        assert_eq!(
+            r["evidence"]["kernels"],
+            serde_json::json!(["new", "proved"])
+        );
+    }
+    let id = rows.iter().find(|r| r["id"] == "round_id").unwrap();
+    let proof = dir
+        .join("proof")
+        .join(id["project"].as_str().unwrap())
+        .join("src/Proof.antt");
+    let text = fs::read_to_string(proof).unwrap();
+    assert_eq!(text.matches("= forceLow ").count(), 26);
+    // Link only the six declarations used in this independent executable.
+    // The universal proof above uses the complete original translation unit.
+    let live = fs::read_to_string(reader).unwrap();
+    let mut native = String::from("#include \"base.h\"\n");
+    for prefix in [
+        "const u32 MARK_BITS =",
+        "const u32 MIDDLE =",
+        "FORCE_INLINE u32 make_link(",
+        "FORCE_INLINE bool in_reach(",
+        "FORCE_INLINE u32 linked_row(",
+        "FORCE_INLINE bool same_mark(",
+    ] {
+        let mut matches = live.lines().filter(|s| s.starts_with(prefix));
+        native.push_str(matches.next().unwrap());
+        assert!(matches.next().is_none());
+        native.push('\n');
+    }
+    native.push_str(client);
+    fs::write(dir.join("native.cpp"), native).unwrap();
+    assert!(
+        ftlc()
+            .current_dir(dir)
+            .args(["-std=c++23", "-O3", "-I"])
+            .arg(&src)
+            .args(["native.cpp", "-o", "check"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(Command::new(dir.join("check")).status().unwrap().success());
+    fs::write(
+        dir.join("links.cpp"),
+        source.replacen("mark < 64u", "mark <= 64u", 1),
+    )
+    .unwrap();
+    let bad = lox(dir, &["assess", "links.cpp", "--only", "round_id"], 1);
+    let row = &bad["functions"][0];
+    assert_eq!(row["example"]["inputs"], serde_json::json!([0, 0, 64]));
+    assert_eq!(row["example"]["result"], 1);
+    assert_eq!(row["example"]["expected"], 0);
+    assert_eq!(
+        row["witness_evidence"]["kernels"],
+        serde_json::json!(["new", "proved"])
+    );
+}

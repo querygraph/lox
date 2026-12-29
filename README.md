@@ -59,6 +59,12 @@ individual claims. Every 32-bit offset satisfies
 Extending the domain by just one index produces a checked counterexample.
 At `1431655766`, the unsigned product wraps to 2 and the result is 0.
 
+The [link tests](tests/cpp/links.cpp) include the live reader. For a relative
+displacement in the signed range (−2²⁵, 2²⁵), decoding the link recovers
+the row when the mark fits in six bits. The low six bits preserve the
+mark. Admitting mark 64 instead gives a checked failure with both input
+rows zero and decoded row one.
+
 The reference implementation is named `ref_pair_key` in AnTT. The
 claims cover selected helpers. The remaining functions, concurrent access,
 memory management and Lean kernel correctness are outside the claims.
@@ -300,6 +306,11 @@ calls and recursion. A proof can stay open when the decision diagram
 exceeds its budget. The decision procedure handles multiplication via
 shifted partial products and division via a restoring divider. It shares
 subexpressions in the AnTT proof and uses a finite search budget.
+When a precondition fixes particular input bits, Lox can derive those
+bits from the guard's decision diagram before reducing the body. The
+[AnTT lemmas](src/Decision.antt) check each forced bit and keep the
+simplification inside the guarded theorem. Counterexamples retain the
+required input bits.
 A successful sample run never closes a claim.
 
 ### Concrete templates and standard sequences
@@ -407,8 +418,8 @@ takes inline loop and concurrency annotations into account. Coverage measures
 translation, independent of whether a contract is present or provable.
 
 On the Apple silicon FTLC build of PluPlu `97618d1`, 20 units contained
-1,307 definitions. The inventory found 42 word bodies, six conditional
-ones, three for safety only, four state transitions and 1,252 outside the fragment. Three of the
+1,307 definitions. The inventory found 46 word bodies, seven conditional
+ones, three for safety only, four state transitions and 1,247 outside the fragment. Three of the
 word bodies are platform-dependent branches. The portable project profile
 selects 36. These counts can change with the compiler target and checkout.
 

@@ -51,6 +51,7 @@ fn width(t: Type) -> Result<u8> {
     }
 }
 
+mod constants;
 mod data;
 mod execute;
 mod induction;
@@ -128,6 +129,7 @@ struct ContextInputs {
     params: Vec<Input>,
     projections: RefCell<Vec<Input>>,
     returns: RefCell<state::Returns>,
+    constant_depth: Cell<u8>,
     checks: RefCell<Vec<Obligation>>,
     plan: Option<induction::Plan>,
     head: RefCell<Option<Vec<Expr>>>,
@@ -275,68 +277,7 @@ impl<'a> Lower<'a, '_> {
                     ensure!(x.bits == n, "inconsistent binding");
                     return Ok(x.clone());
                 }
-                if r.get_kind() == K::VarDecl
-                    && t.get_canonical_type().is_const_qualified()
-                    && r.get_semantic_parent().is_some_and(|p| {
-                        p == r.get_translation_unit().get_entity()
-                            || p.get_kind() == K::Namespace
-                            || matches!(p.get_kind(), K::StructDecl | K::ClassDecl)
-                                && r.get_storage_class() == Some(clang::StorageClass::Static)
-                    })
-                {
-                    let init: Vec<_> = r
-                        .get_children()
-                        .into_iter()
-                        .filter(|e| e.get_kind() != K::TypeRef)
-                        .collect();
-                    if let [value] = init.as_slice() {
-                        // Only literal arithmetic, checked against Clang's value
-                        // at the use site. Never follow globals transitively or
-                        // turn a dynamic initializer into a pure input.
-                        let mut pending = vec![*value];
-                        while let Some(x) = pending.pop() {
-                            ensure!(
-                                matches!(
-                                    x.get_kind(),
-                                    K::IntegerLiteral
-                                        | K::BoolLiteralExpr
-                                        | K::CharacterLiteral
-                                        | K::ParenExpr
-                                        | K::TypeRef
-                                        | K::UnexposedExpr
-                                        | K::CStyleCastExpr
-                                        | K::StaticCastExpr
-                                        | K::FunctionalCastExpr
-                                        | K::BinaryOperator
-                                        | K::UnaryOperator
-                                        | K::ConditionalOperator
-                                ),
-                                "expected constant arithmetic over literals"
-                            );
-                            pending.extend(x.get_children());
-                        }
-                        let guard_count = self.inputs.checks.borrow().len();
-                        let expr = cast(
-                            n,
-                            value.get_type().is_some_and(signed),
-                            self.expression(*value, &Bindings::default())?,
-                        );
-                        let literal = match node.evaluate() {
-                            Some(Value::UnsignedInteger(k)) => k,
-                            Some(Value::SignedInteger(k)) => k as u64,
-                            _ => bail!("constant initializer was not evaluated"),
-                        };
-                        let value = Expr::lit(n, literal);
-                        ensure!(
-                            guard_count == self.inputs.checks.borrow().len()
-                                && lox::evaluate::run(&expr, &[])
-                                    == lox::evaluate::run(&value, &[]),
-                            "constant initializer failed its independent check"
-                        );
-                        return Ok(value);
-                    }
-                }
-                bail!("unsupported reference {}", r.get_name().unwrap_or_default())
+                self.constant_reference(node, r, n)
             }
             (
                 K::UnexposedExpr
@@ -610,6 +551,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         params,
         projections: RefCell::new(vec![]),
         returns: RefCell::new(state::Returns::default()),
+        constant_depth: Cell::new(0),
         checks: RefCell::new(vec![]),
         plan,
         head: RefCell::new(None),

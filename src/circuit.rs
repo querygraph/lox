@@ -103,11 +103,15 @@ impl Circuit {
         match (high, low) {
             (Ok(a), Ok(b)) if b.steps < a.steps => Ok(b),
             (Ok(a), _) => Ok(a),
-            (_, result) => result,
+            (_, Ok(b)) => Ok(b),
+            (Err(_), Err(original)) => self
+                .certify_fixed(root, nargs, true)
+                .or_else(|_| self.certify_fixed(root, nargs, false))
+                .map_err(|_| original),
         }
     }
 
-    fn certify_order(&self, root: Id, nargs: usize, high: bool) -> Result<Certificate> {
+    fn reachable(&self, root: Id) -> Vec<bool> {
         let mut used = vec![false; self.gates.len() + 2];
         used[root] = true;
         for (i, g) in self.gates.iter().enumerate().rev() {
@@ -119,10 +123,41 @@ impl Circuit {
                 }
             }
         }
+        used
+    }
+
+    fn name(&self, id: Id) -> String {
+        if id <= ON {
+            return term(id);
+        }
+        match self.gates[id - 2] {
+            Gate::Input(input) => input.name(),
+            Gate::Select(_) => format!("g{id}"),
+        }
+    }
+
+    fn start(&self, root: Id, high: bool) -> Result<Diagram> {
+        let used = self.reachable(root);
         let mut out = Diagram {
             high,
             ..Diagram::default()
         };
+        // Share the definitions of the original gates across the proof of
+        // a guard and the conditional proof of its body.
+        for (i, gate) in self.gates.iter().enumerate() {
+            let n = i + 2;
+            if used[n]
+                && let Gate::Select(args) = gate
+            {
+                let [c, l, h] = args.map(|a| self.name(a));
+                writeln!(&mut out.script, "  let g{n} = sel {c} {l} {h} in")?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn emit(&self, root: Id, out: &mut Diagram, prefix: &str, fixed: &Fixed) -> Result<Id> {
+        let used = self.reachable(root);
         let mut ids = vec![OFF; self.gates.len() + 2];
         ids[ON] = ON;
         for (i, gate) in self.gates.iter().enumerate() {
@@ -131,24 +166,16 @@ impl Circuit {
                 continue;
             }
             let (id, proof) = match *gate {
-                Gate::Input(input) => (
-                    out.node(input, [OFF, ON]),
-                    format!("ident {}", input.name()),
-                ),
+                Gate::Input(input) => fixed.get(&input).cloned().unwrap_or_else(|| {
+                    (
+                        out.node(input, [OFF, ON]),
+                        format!("ident {}", input.name()),
+                    )
+                }),
                 Gate::Select(args) => {
-                    let [p, q, s] = args.map(gate_proof);
-                    let [c, l, h] = args.map(|i| match i {
-                        OFF | ON => term(i),
-                        _ => match self.gates[i - 2] {
-                            Gate::Input(input) => input.name(),
-                            Gate::Select(_) => format!("g{i}"),
-                        },
-                    });
+                    let [p, q, s] = args.map(|i| gate_proof(i, prefix));
+                    let [c, l, h] = args.map(|i| self.name(i));
                     let (result, step) = out.reduce(args.map(|j| ids[j]))?;
-                    // Give AnTT a name for every original gate as well as
-                    // its reduced diagram node. Inferring these arguments
-                    // inlines an entire circuit at every later gate.
-                    writeln!(&mut out.script, "  let g{n} = sel {c} {l} {h} in")?;
                     (
                         result,
                         format!("progress {{c = {c}}} {{l = {l}}} {{h = {h}}} {p} {q} {s} {step}"),
@@ -156,18 +183,97 @@ impl Circuit {
                 }
             };
             ids[n] = id;
-            out.bind(&format!("p{n}"), &proof)?;
+            out.bind(&format!("{prefix}p{n}"), &proof)?;
         }
-        let result = ids[root];
+        Ok(ids[root])
+    }
+
+    fn certify_order(&self, root: Id, nargs: usize, high: bool) -> Result<Certificate> {
+        let mut out = self.start(root, high)?;
+        let result = self.emit(root, &mut out, "", &Fixed::new())?;
+        out.answer(root, result, vec![0; nargs], "")
+    }
+
+    /// Some preconditions constrain input bits that would otherwise make
+    /// intermediate results expensive. Derive those facts from the guard's
+    /// diagram, then reuse them only under the guarded proof.
+    fn certify_fixed(&self, root: Id, nargs: usize, high: bool) -> Result<Certificate> {
+        let Some(Gate::Select([guard, ON, body])) =
+            root.checked_sub(2).and_then(|i| self.gates.get(i)).copied()
+        else {
+            anyhow::bail!("expected a guarded decision")
+        };
+        let mut out = self.start(root, high)?;
+        let diagram = self.emit(guard, &mut out, "pre", &Fixed::new())?;
+        let mut values = vec![0; nargs];
+        let fixed = out.assume(
+            self.name(guard),
+            gate_proof(guard, "pre"),
+            diagram,
+            self.name(body),
+            &mut values,
+        )?;
+        let result = self.emit(body, &mut out, "", &fixed)?;
+        out.answer(body, result, values, ")")
+    }
+}
+
+type Fixed = HashMap<Input, (Id, String)>;
+
+impl Diagram {
+    fn assume(
+        &mut self,
+        expression: String,
+        proof: String,
+        mut next: Id,
+        body: String,
+        values: &mut [u64],
+    ) -> Result<Fixed> {
+        ensure!(next > ON, "no fixed input bits");
+        writeln!(
+            &mut self.script,
+            "  guarded {expression} {} {body} {proof} (λ admitted.",
+            term(next)
+        )?;
+        let mut fact = "admitted".to_string();
+        let mut fixed = Fixed::new();
+        while next > ON {
+            let (x, pair) = self.nodes[next - 2];
+            let (bit, rest, step) = match pair {
+                [OFF, r] => (ON, r, "forceHigh"),
+                [r, OFF] => (OFF, r, "forceLow"),
+                _ => anyhow::bail!("guard does not just fix input bits"),
+            };
+            let bound = format!("bound{}", fixed.len());
+            self.bind(
+                &bound,
+                &format!("{step} {} {} {fact}", x.name(), term(rest)),
+            )?;
+            fixed.insert(x, (bit, format!("{bound}.0")));
+            values[x.arg as usize] |= (bit as u64) << x.bit;
+            fact = format!("{bound}.1");
+            next = rest;
+        }
+        ensure!(next == ON, "unsatisfied guard");
+        Ok(fixed)
+    }
+
+    fn answer(
+        mut self,
+        root: Id,
+        result: Id,
+        mut values: Vec<u64>,
+        suffix: &str,
+    ) -> Result<Certificate> {
         let answer = if result == ON {
-            out.script.push_str("  ");
-            out.script.push_str(&gate_proof(root));
-            Ok(out.script)
+            self.script.push_str("  ");
+            self.script.push_str(&gate_proof(root, ""));
+            self.script.push_str(suffix);
+            Ok(self.script)
         } else {
-            let mut values = vec![0u64; nargs];
             let mut pos = result;
             while pos != OFF {
-                let (input, [l, h]) = out.nodes[pos - 2];
+                let (input, [l, h]) = self.nodes[pos - 2];
                 if l != ON {
                     pos = l;
                 } else {
@@ -178,8 +284,8 @@ impl Circuit {
             Err(values)
         };
         Ok(Certificate {
-            nodes: out.nodes.len(),
-            steps: out.steps.len(),
+            nodes: self.nodes.len(),
+            steps: self.steps.len(),
             answer,
         })
     }
@@ -192,11 +298,11 @@ pub struct Certificate {
     pub answer: Result<String, Vec<u64>>,
 }
 
-fn gate_proof(i: Id) -> String {
+fn gate_proof(i: Id, prefix: &str) -> String {
     match i {
         OFF => "(same {a = off})".into(),
         ON => "(same {a = on})".into(),
-        _ => format!("p{i}"),
+        _ => format!("{prefix}p{i}"),
     }
 }
 
@@ -367,4 +473,84 @@ impl Circuit {
         }
         values
     }
+}
+
+#[test]
+fn fixed_bits_reconstruct_admitted_witnesses_and_reject_nonuniform_guards() {
+    for mask in 1..16 {
+        for pattern in 0..16 {
+            let mut circuit = Circuit::default();
+            let bits = circuit.input(0, 4);
+            let mut guard = ON;
+            for (i, &x) in bits.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    let value = if pattern & (1 << i) == 0 {
+                        circuit.inv(x)
+                    } else {
+                        x
+                    };
+                    guard = circuit.and(guard, value);
+                }
+            }
+            for (i, &x) in bits.iter().enumerate() {
+                let test = circuit.sel(guard, ON, x);
+                for high in [false, true] {
+                    let answer = circuit.certify_fixed(test, 1, high).unwrap().answer;
+                    match answer {
+                        Ok(_) => assert_ne!(mask & pattern & (1 << i), 0),
+                        Err(xs) => {
+                            assert_eq!(xs[0] & mask, pattern & mask);
+                            assert_eq!(xs[0] & (1 << i), 0);
+                        }
+                    }
+                }
+            }
+            let either = circuit.or(bits[0], bits[1]);
+            let other = circuit.sel(either, ON, bits[2]);
+            assert!(circuit.certify_fixed(other, 1, true).is_err());
+            assert!(circuit.certify(other, 1).unwrap().answer.is_err());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires both AnTT kernels"]
+fn closed_fixed_bit_evidence_cannot_be_swapped() {
+    use crate::proof;
+    let mut circuit = Circuit::default();
+    let x = circuit.input(0, 1)[0];
+    let y = circuit.input(1, 1)[0];
+    let ny = circuit.inv(y);
+    let guard = circuit.and(x, ny);
+    let body = circuit.and(ny, x);
+    let root = circuit.sel(guard, ON, body);
+    let term = circuit
+        .certify_fixed(root, 2, true)
+        .unwrap()
+        .answer
+        .unwrap();
+    assert!(term.contains("= forceLow ") && term.contains("= forceHigh "));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    proof::base(path, None).unwrap();
+    let src = path.join("src/Lib.antt");
+    // The independent statement is (x && !y) ==> (!y && x).
+    std::fs::write(path.join("src/Goals.antt"),
+        "from lox.Word use Bit, Same, choose, and1, inv1, on\nabbrev pub Goal_guard : Type 0\nGoal_guard = (x y : Bit) → Same (choose (and1 x (inv1 y)) (and1 (inv1 y) x) on) on\n"
+    ).unwrap();
+    let text = format!(
+        "pub mod Word\npub mod Goals\n{}\nchecked_guard : Goals.Goal_guard\nchecked_guard arg0 arg1 =\n{term}\n",
+        include_str!("Decision.antt")
+    );
+    let claims = ["lox.checked_guard".to_string()];
+    std::fs::write(&src, &text).unwrap();
+    if let Err(e) = proof::replay(path, &claims, 90) {
+        panic!(
+            "{e:#} {}",
+            std::fs::read_to_string(path.join("kernels.log")).unwrap_or_default()
+        );
+    }
+    std::fs::write(&src, text.replacen("= forceLow ", "= forceHigh ", 1)).unwrap();
+    let err = proof::replay(path, &claims, 90).unwrap_err();
+    assert!(err.is::<proof::Refused>(), "{err:#}");
 }
