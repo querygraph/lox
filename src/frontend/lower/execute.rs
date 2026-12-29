@@ -325,6 +325,10 @@ impl<'a> Lower<'a, '_> {
                     tasks.extend(children.into_iter().rev().map(Task::Do));
                 }
                 K::ReturnStmt => {
+                    if self.void_return() && children.is_empty() {
+                        self.finish(&mut bindings);
+                        return Ok(Expr::lit(1, 1));
+                    }
                     let [x] = children[..] else {
                         bail!("expected a return value")
                     };
@@ -409,6 +413,10 @@ impl<'a> Lower<'a, '_> {
                 }
                 k => bail!("unsupported statement {k:?}"),
             }
+        }
+        if self.void_return() {
+            self.finish(&mut bindings);
+            return Ok(Expr::lit(1, 1));
         }
         bail!("missing return")
     }

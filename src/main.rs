@@ -85,6 +85,9 @@ struct Options {
     /// Optional AnTT companion defining proof_NAME.
     #[arg(long)]
     proof: Option<PathBuf>,
+    /// Prove definedness and lifetime obligations only, with no result claim.
+    #[arg(long, conflicts_with_all = ["spec","proof"])]
+    safety_only: bool,
     /// Path to PluPlu's C++ compiler.
     #[arg(long, env = "FTLC")]
     ftlc: Option<PathBuf>,
@@ -427,6 +430,15 @@ fn build(opt: &Options, dir: &Path, snapshot: Option<&claims::Snapshot>) -> Resu
 }
 
 fn run(opt: &mut Options) -> Result<()> {
+    ensure!(
+        !opt.safety_only
+            || matches!(
+                opt.action,
+                Action::Assess | Action::Verdicts | Action::Verify
+            ),
+        "--safety-only applies to C++ assessments"
+    );
+
     let request = if opt.action == Action::Claims {
         Some(claims::request(opt)?)
     } else {
@@ -452,6 +464,10 @@ fn run(opt: &mut Options) -> Result<()> {
         if report["format"] == "lox-assessment-1" {
             return assess::verify(opt, saved, report);
         }
+        ensure!(
+            !opt.safety_only,
+            "--safety-only requires a saved assessment"
+        );
     }
     if matches!(
         opt.action,

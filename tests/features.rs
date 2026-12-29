@@ -676,3 +676,135 @@ unsigned bad(unsigned x) { return x + 1u; }
         "inconclusive"
     );
 }
+
+#[test]
+#[ignore = "requires FTLC and both AnTT kernels"]
+fn safety_is_a_separate_claim_including_for_void_functions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let code = r#"
+//@ requires k < 32u
+//@ safe
+void update(unsigned k) {
+    if (k == 0u) return;
+    unsigned v = 1u << k;
+}
+//@ safe
+void cleanup() {
+    unsigned *p = new unsigned(7u);
+    delete p;
+}
+//@ returns x
+unsigned different(unsigned x) { return x + 1u; }
+"#;
+    let update = assess(code, "update", "proved");
+    assert_eq!(update["scope"], "safety");
+    assert_eq!(update["evidence"]["claim"], "lox.checked_subject_safety");
+    assert!(update["rule"]["contract"]["output"].is_null());
+    assert!(
+        update["given"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("requires k < 32u"))
+    );
+    let wide = assess(&code.replace("k < 32u", "k <= 32u"), "update", "refuted");
+    assert_eq!(wide["example"]["inputs"], json!([32]));
+    assess(code, "cleanup", "proved");
+    let leak = assess(&code.replace("delete p;", ""), "cleanup", "refuted");
+    assert_eq!(leak["example"]["inputs"], json!([]));
+    assert!(
+        leak["example"]["violated"]
+            .as_str()
+            .unwrap()
+            .contains("must be released before return")
+    );
+    let bad = assess(code, "different", "refuted");
+    assert_eq!(bad["scope"], "result_and_safety");
+    fs::write(dir.join("case.cpp"), code).unwrap();
+    let safe = run(
+        dir,
+        &[
+            "assess",
+            "case.cpp",
+            "--only",
+            "different",
+            "--safety-only",
+            "--out",
+            "safety",
+        ],
+        0,
+    );
+    let row = &safe["functions"][0];
+    assert_eq!(row["scope"], "safety");
+    assert_ne!(row["rule"]["digest"], bad["rule"]["digest"]);
+    assert_eq!(
+        row["asked"],
+        json!(["all evaluated operations are defined"])
+    );
+    let goals = fs::read_to_string(dir.join("safety/goal-0/src/Goals.antt")).unwrap();
+    assert!(goals.contains("Code.safe_subject_safety"));
+    assert!(!goals.contains("Spec.subject_safety"));
+    let verified = run(
+        dir,
+        &[
+            "verify",
+            "case.cpp",
+            "safety",
+            "--only",
+            "different",
+            "--safety-only",
+        ],
+        0,
+    );
+    assert_eq!(verified["verified"], "safety");
+    run(
+        dir,
+        &["verify", "case.cpp", "safety", "--only", "different"],
+        2,
+    );
+    run(dir, &["model", "case.cpp", "--only", "cleanup"], 2);
+    run(
+        dir,
+        &["model", "case.cpp", "--only", "different", "--safety-only"],
+        2,
+    );
+    assess(
+        &code.replace("//@ safe", "//@ safe\n//@ returns 1u"),
+        "cleanup",
+        "unknown",
+    );
+}
+
+#[test]
+#[ignore = "requires FTLC and both AnTT kernels"]
+fn zero_argument_claims_and_reverse_round_trip() {
+    let src = r#"
+//@ returns 5u
+unsigned five() { return 2u + 3u; }
+//@ ensures result == 0u
+unsigned six() { return 6u; }
+//@ ensures result
+bool yes() { return true; }
+"#;
+    let good = assess(src, "five", "proved");
+    assert_eq!(good["rule"]["contract"]["inputs"], json!([]));
+    let bad = assess(src, "six", "refuted");
+    assert_eq!(bad["witness_evidence"]["inputs"], json!([]));
+    assert_eq!(bad["example"]["result"], 6);
+    assess(src, "yes", "proved");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("case.cpp"), src).unwrap();
+    run(
+        dir,
+        &["model", "case.cpp", "--only", "five", "--out", "model"],
+        0,
+    );
+    run(
+        dir,
+        &["build", "model/src/Code.antt", "--out", "compiled"],
+        0,
+    );
+    let code = fs::read_to_string(dir.join("compiled/generated.cpp")).unwrap();
+    assert!(code.contains("five()"));
+}

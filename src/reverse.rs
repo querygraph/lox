@@ -151,6 +151,12 @@ impl<'a> Parser<'a> {
             x
         } else if let Some(i) = self.params.iter().position(|x| *x == name) {
             Expr::arg(self.widths[i], i)
+        } else if let Some(f) = self
+            .defs
+            .iter()
+            .find(|f| f.name == name && f.inputs.is_empty())
+        {
+            f.body.clone()
         } else if let Some(x) = numeral(name) {
             x
         } else if name == "off" || name == "on" {
@@ -197,6 +203,10 @@ impl<'a> Parser<'a> {
         let name = self.peek();
         if matches!(name, "(" | "off" | "on")
             || self.params.contains(&name)
+            || self
+                .defs
+                .iter()
+                .any(|f| f.name == name && f.inputs.is_empty())
             || numeral(name).is_some()
             || name.starts_with("ones")
             || name.starts_with("zero")
@@ -262,8 +272,7 @@ pub fn declarations(text: &str) -> Res<Vec<Function>> {
             return Err(format!("expected equation for {name}"));
         }
         let params = args.collect::<Vec<_>>();
-        if params.is_empty()
-            || params.len() != inputs.len()
+        if params.len() != inputs.len()
             || params
                 .iter()
                 .enumerate()

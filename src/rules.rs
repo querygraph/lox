@@ -9,7 +9,12 @@ use lox::{
     word,
 };
 use regex::Regex;
-use std::{fs, path::Path};
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Equality,
+    Postcondition,
+    Safety,
+}
 
 pub struct Rule {
     pub spec: String,
@@ -18,7 +23,7 @@ pub struct Rule {
     pub expected: Expr,
     pub actual: Expr,
     pub guard: Option<Expr>,
-    pub post: bool,
+    pub kind: Kind,
 }
 
 fn ctype(bits: u8, signed: bool) -> &'static str {
@@ -144,6 +149,7 @@ pub fn inline(
     let mut pre = Vec::new();
     let mut post = Vec::new();
     let mut returns = None;
+    let mut safe = false;
     let receiver = Regex::new(r"\bthis[ \t]*->[ \t]*([A-Za-z_]\w*)")?;
     for line in rules {
         ensure!(!line.contains("lox_head_"), "reserved loop state name");
@@ -164,7 +170,10 @@ pub fn inline(
         for (pattern, alias) in &aliases {
             line = pattern.replace_all(&line, alias).into_owned();
         }
-        if let Some(x) = line.strip_prefix("requires ") {
+        if line == "safe" {
+            ensure!(!safe, "duplicate safety request");
+            safe = true;
+        } else if let Some(x) = line.strip_prefix("requires ") {
             pre.push(format!("({})", checked_expression(x)?));
         } else if let Some(x) = line.strip_prefix("ensures ") {
             post.push(format!("({})", checked_expression(x)?));
@@ -178,8 +187,8 @@ pub fn inline(
         }
     }
     ensure!(
-        returns.is_some() == post.is_empty(),
-        "supply either one returns or one or more ensures clauses"
+        usize::from(returns.is_some()) + usize::from(!post.is_empty()) + usize::from(safe) == 1,
+        "supply one returns clause, one or more ensures clauses, or safe"
     );
     let sig = params
         .iter()
@@ -208,13 +217,50 @@ pub fn inline(
         }
         cpp.push_str("using u32 = unsigned; using u64 = unsigned long long;\n");
     }
+    if safe {
+        // A safety-only theorem checks evaluated operations under the
+        // input guard. It contains no equality about the return value.
+        let condition = if pre.is_empty() {
+            "true".into()
+        } else {
+            pre.join(" && ")
+        };
+        cpp.push_str(&format!(
+            "bool valid({sig}) {{ {locals}return {condition}; }}\n"
+        ));
+        let check = frontend::parse(clang, &cpp, |root, _| {
+            let mut terms = frontend::select(root, &["valid".into()])?;
+            Ok(terms.remove(0))
+        })
+        .context("invalid safety assumption")?;
+        ensure!(
+            check.code.inputs == source.inputs
+                && check
+                    .inputs
+                    .iter()
+                    .zip(inputs)
+                    .all(|(a, b)| a.signed == b.signed),
+            "safety guard and function disagree on the input shape"
+        );
+        let valid = check.into_total()?;
+        return Ok(Rule {
+            spec: word::model(std::slice::from_ref(&valid)),
+            guard: (!pre.is_empty()).then(|| valid.body.clone()),
+            definitions: vec![valid],
+            safety: vec![],
+            actual: Expr::lit(1, 1),
+            expected: Expr::lit(1, 1),
+            kind: Kind::Safety,
+        });
+    }
     if let Some(x) = &returns {
         cpp.push_str(&format!(
             "{ret} contract({sig}) {{ {locals}return ({x}); }}\n"
         ));
     } else {
         cpp.push_str(&format!(
-            "bool contract({sig}, {ret} result) {{ {locals}return {}; }}\n",
+            "bool contract({sig}{}{ret} result) {{ {locals}return {}; }}\n",
+            if sig.is_empty() { "" } else { ", " },
             post.join(" && ")
         ));
     }
@@ -284,37 +330,10 @@ pub fn inline(
         actual,
         expected,
         guard,
-        post: is_post,
+        kind: if is_post {
+            Kind::Postcondition
+        } else {
+            Kind::Equality
+        },
     })
-}
-
-impl Rule {
-    pub fn goals(&self, dir: &Path, source: &Function) -> Result<()> {
-        if !self.post && self.guard.is_none() {
-            return Ok(());
-        }
-        let params = word::params(source, true);
-        let args = word::params(source, false);
-        let name = &source.name;
-        let (actual, expected) = if self.post {
-            (
-                format!("Spec.{name} {args} (Code.{name} {args})"),
-                "Word.on".into(),
-            )
-        } else {
-            (format!("Code.{name} {args}"), format!("Spec.{name} {args}"))
-        };
-        let actual = if self.guard.is_some() {
-            format!("Word.choose (Spec.valid {args}) ({actual}) ({expected})")
-        } else {
-            actual
-        };
-        fs::write(
-            dir.join("src/Goals.antt"),
-            format!(
-                "use lox.Code\nuse lox.Spec\nuse lox.Word\nfrom lox.Word use W8, W16, W32, W64, Bit\n\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → Word.Same ({actual}) ({expected})\n"
-            ),
-        )?;
-        Ok(())
-    }
 }

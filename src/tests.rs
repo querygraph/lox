@@ -169,7 +169,7 @@ fn closed_witness_and_universal_claim_reject_tampering() {
             spec: word::model(std::slice::from_ref(&goal)),
             guard: None,
             safety: vec![],
-            post: false,
+            kind: super::rules::Kind::Equality,
             actual: f.body.clone(),
             expected: goal.body.clone(),
             definitions: vec![goal],

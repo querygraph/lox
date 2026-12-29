@@ -6,7 +6,7 @@ use crate::{
     Action, Options, compiler, digest, frontend,
     outline::{self, Item},
     pluplu, proof,
-    rules::{self, Rule},
+    rules::{self, Kind, Rule},
     unit,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -27,6 +27,9 @@ fn decimal(value: u64, bits: u8, signed: bool) -> String {
 }
 
 fn arguments(inputs: &[frontend::Input], xs: &[u64]) -> String {
+    if inputs.is_empty() {
+        return "the call with no arguments".into();
+    }
     inputs
         .iter()
         .zip(xs)
@@ -41,6 +44,7 @@ struct Target {
     params: Vec<String>,
     inputs: Vec<frontend::Input>,
     output_signed: bool,
+    output_void: bool,
     standard: Vec<frontend::StandardParam>,
     instances: Vec<String>,
     checks: Vec<frontend::Obligation>,
@@ -87,7 +91,8 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                         ensure!(
                             item.rules.iter().all(|s| s.starts_with("concurrent ")
                                 || s.starts_with("returns ")
-                                || s.starts_with("ensures ")),
+                                || s.starts_with("ensures ")
+                                || s == "safe"),
                             "concurrency claims cover all admitted executions"
                         );
                         let (t, report) = crate::concurrent::translate(root, *f, peer)?;
@@ -101,6 +106,7 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                     code: t.code,
                     inputs: t.inputs,
                     output_signed: t.output_signed,
+                    output_void: t.output_void,
                     standard: t.standard,
                     instances: t.instances,
                     checks: t.obligations,
@@ -136,7 +142,12 @@ impl Assessment<'_> {
                 self.spec.is_none(),
                 "both inline and companion contracts present"
             );
-            f.name = "subject".into();
+            f.name = if promise.iter().any(|s| s == "safe") {
+                "subject_safety"
+            } else {
+                "subject"
+            }
+            .into();
             ensure!(
                 authored.is_none(),
                 "cannot combine an authored proof with inline rules"
@@ -177,14 +188,21 @@ impl Assessment<'_> {
                 definitions: Vec::new(),
                 safety: Vec::new(),
                 guard: None,
-                post: false,
+                kind: Kind::Equality,
                 expected: contract.body,
                 actual: f.body.clone(),
             }
         };
-        let contract = json!({"rules":promise,"signature":item.signature,"parameters":target.params,"domain":target.domain,"inputs":f.inputs,"types":target.inputs,"output":f.body.bits,"output_signed":target.output_signed,"spec":rule.spec});
+        let safety_only = rule.kind == Kind::Safety;
+        let output = (!target.output_void).then_some(f.body.bits);
+        let contract = json!({"rules":promise,"signature":item.signature,"parameters":target.params,"domain":target.domain,"inputs":f.inputs,"types":target.inputs,"output":output,"output_signed":target.output_signed,"spec":rule.spec});
         let rule_hash = digest(serde_json::to_vec(&contract)?);
         let mut report = result(item, "open", "AnTT has not proved the rule");
+        report["scope"] = json!(if safety_only {
+            "safety"
+        } else {
+            "result_and_safety"
+        });
         if !target.instances.is_empty() {
             report["instances"] = json!(target.instances);
         }
@@ -200,7 +218,7 @@ impl Assessment<'_> {
         report["asked"] = json!(
             promise
                 .iter()
-                .filter(|s| !s.starts_with("requires "))
+                .filter(|s| !s.starts_with("requires ") && s.as_str() != "safe")
                 .collect::<Vec<_>>()
         );
         let relative = dir.file_name().unwrap();
@@ -224,7 +242,7 @@ impl Assessment<'_> {
             c.condition = Expr::branch(exit.clone(), c.condition, Expr::lit(1, 1));
             checks.push(c);
         }
-        if !checks.is_empty() {
+        if safety_only || !checks.is_empty() {
             report["safety"] = json!(checks.iter().map(|o| &o.description).collect::<Vec<_>>());
             report["asked"]
                 .as_array_mut()
@@ -245,26 +263,17 @@ impl Assessment<'_> {
                     .map(|(xs, _, _)| xs);
         }
         fs::create_dir(dir)?;
-        // An authored equality proof may refer to the universal goal. A
-        // closed witness has a different type and no need for that proof.
-        proof::project(
-            dir,
-            std::slice::from_ref(f),
-            Some(&rule.spec),
-            if example.is_none() {
-                authored.as_deref()
-            } else {
-                None
-            },
-        )?;
-        rule.goals(dir, f)?;
-        if example.is_some()
+        let reduce = example.is_some()
+            || rule.kind != Kind::Equality
             || (!rule.definitions.is_empty()
                 && (target.exit.is_some()
                     || !checks.is_empty()
                     || rule.guard.is_some()
-                    || rule.actual != rule.expected))
-        {
+                    || rule.actual != rule.expected));
+        if reduce {
+            // Generate only the requested decision. A closed witness has
+            // a different type from an authored universal proof.
+            proof::base(dir, Some(&rule.spec))?;
             match crate::decision::reduce(
                 dir,
                 f,
@@ -283,6 +292,13 @@ impl Assessment<'_> {
                     return Ok(report);
                 }
             }
+        } else {
+            proof::project(
+                dir,
+                std::slice::from_ref(f),
+                Some(&rule.spec),
+                authored.as_deref(),
+            )?;
         }
         if let Some(xs) = example {
             if let Some(guard) = &rule.guard {
@@ -351,7 +367,7 @@ impl Assessment<'_> {
                 .context("counterexample escaped the supported fragment")?;
             report["verdict"] = json!("refuted");
             let args = arguments(&target.inputs, &xs);
-            report["message"] = if rule.post {
+            report["message"] = if rule.kind == Kind::Postcondition {
                 json!(format!(
                     "Failed for {args}. Result {actual} violates the rule"
                 ))
@@ -369,7 +385,11 @@ impl Assessment<'_> {
         match proof::replay(dir, std::slice::from_ref(&claim), self.timeout) {
             Ok(hashes) => {
                 report["verdict"] = json!("proved");
-                report["message"] = json!("Result rule proved by both AnTT kernels");
+                report["message"] = json!(if safety_only {
+                    "Safety obligations proved by both AnTT kernels"
+                } else {
+                    "Result rule proved by both AnTT kernels"
+                });
                 report["evidence"] = json!({"claim":claim,"kernels":["new","proved"],"tools":hashes,"sha256":crate::artifacts(dir)?});
             }
             Err(e) if e.is::<proof::Refused>() => {
@@ -469,6 +489,14 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
         "no C++ definitions in {}",
         path.display()
     );
+    if opt.safety_only {
+        for item in &mut items {
+            item.rules.retain(|s| {
+                !s.starts_with("returns ") && !s.starts_with("ensures ") && s != "safe"
+            });
+            item.rules.push("safe".into());
+        }
+    }
     let obj = dir.join("unit.o");
     let spec = opt
         .spec
@@ -481,10 +509,10 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
     let contract = Assessment {
         clang: &clang,
         filename,
-        spec: (spec.exists() || opt.spec.is_some())
+        spec: (!opt.safety_only && (spec.try_exists()? || opt.spec.is_some()))
             .then(|| fs::read_to_string(&spec))
             .transpose()?,
-        proof: (proof.exists() || opt.proof.is_some())
+        proof: (!opt.safety_only && (proof.try_exists()? || opt.proof.is_some()))
             .then(|| fs::read_to_string(&proof))
             .transpose()?,
         timeout: opt.timeout,
@@ -559,7 +587,7 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
         ensure!(
             match initial {
                 Some(text) => fs::read_to_string(file)? == *text,
-                None => !file.try_exists()?,
+                None => opt.safety_only || !file.try_exists()?,
             },
             "companion changed during assessment: {}",
             file.display()

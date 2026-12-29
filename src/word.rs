@@ -313,6 +313,15 @@ pub fn params(f: &Function, typed: bool) -> String {
         .join(" ")
 }
 
+/// The telescope of a theorem. A nullary function gives a closed claim.
+pub fn quantifiers(f: &Function) -> String {
+    if f.inputs.is_empty() {
+        String::new()
+    } else {
+        format!("{} → ", params(f, true))
+    }
+}
+
 // For a proof by bit reduction, each selection has to reduce under
 // projections even when the discriminator is still a variable.
 fn pointwise(x: &mut Expr) {

@@ -191,6 +191,33 @@ false. The report records this under `witness_evidence`, separately from
 `evidence` for a successful universal proof. If replay fails the result is
 inconclusive.
 
+### Safety claims
+
+`lox assess file.cpp --only f --safety-only` checks evaluated operations,
+lifetime and loop obligations under the stated preconditions. It ignores
+result clauses and companion specifications for that run. Use
+`//@ safe` to request the same check directly in the source, including
+for a function with a `void` return type.
+
+```cpp
+//@ requires k < 32u
+//@ safe
+void update(unsigned k) {
+    if (k == 0u) return;
+    unsigned v = 1u << k;
+}
+```
+
+The native report names the scope `safety` and records the safety theorem
+separately. A proof here says nothing about the value returned. In
+particular, an unsigned increment can be safe and fail a claim that it
+returns its argument unchanged. Widening this example's guard to
+`k <= 32u` exposes the invalid shift at 32. Use the original flags
+when replaying a safety-only run. A zero-argument function has a closed
+theorem, and its witnesses have an empty input list.
+
+### Local state and loops
+
 Bodies may update automatic scalar values and local arrays, branch, return
 early and call supported, nonrecursive functions in the same translation
 unit. For `for`, `while` and `do`, Lox follows `break` and `continue` and

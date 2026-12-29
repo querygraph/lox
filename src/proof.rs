@@ -16,7 +16,7 @@ use std::{
 };
 use wait_timeout::ChildExt;
 
-pub fn project(dir: &Path, fs: &[Function], spec: Option<&str>, proof: Option<&str>) -> Result<()> {
+pub(super) fn base(dir: &Path, spec: Option<&str>) -> Result<()> {
     let root = dir.join("src");
     fs::create_dir(&root)?;
     fs::write(dir.join("antt-project.json"), "{\"name\":\"lox\"}\n")?;
@@ -36,10 +36,18 @@ pub fn project(dir: &Path, fs: &[Function], spec: Option<&str>, proof: Option<&s
         ));
     }
     fs::write(root.join("Word.antt"), library)?;
-    fs::write(root.join("Code.antt"), word::model(fs))?;
-    let mut lib = String::from("pub mod Word\npub mod Code\n");
     if let Some(spec) = spec {
         fs::write(root.join("Spec.antt"), spec)?;
+    }
+    Ok(())
+}
+
+pub fn project(dir: &Path, fs: &[Function], spec: Option<&str>, proof: Option<&str>) -> Result<()> {
+    base(dir, spec)?;
+    let root = dir.join("src");
+    fs::write(root.join("Code.antt"), word::model(fs))?;
+    let mut lib = String::from("pub mod Word\npub mod Code\n");
+    if spec.is_some() {
         lib.push_str("pub mod Spec\npub mod Goals\n");
         if let Some(proof) = proof {
             fs::write(root.join("Proof.antt"), proof)?;
@@ -49,20 +57,21 @@ pub fn project(dir: &Path, fs: &[Function], spec: Option<&str>, proof: Option<&s
             .iter()
             .flat_map(|f| &f.inputs)
             .map(|n| ty(*n))
+            .chain(["Same".to_string()])
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>()
             .join(", ");
-        let mut goals = format!("use lox.Code\nuse lox.Spec\nfrom lox.Word use Same, {types}\n");
+        let mut goals = format!("use lox.Code\nuse lox.Spec\nfrom lox.Word use {types}\n");
         let authored = Regex::new(r"(?m)^pub proof_(\w+)\s*:")?
             .captures_iter(proof.unwrap_or(""))
             .map(|c| c[1].to_owned())
             .collect::<BTreeSet<_>>();
         for f in fs {
             let name = &f.name;
-            let params = word::params(f, true);
+            let params = word::quantifiers(f);
             let args = word::params(f, false);
-            goals.push_str(&format!("\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → Same (Code.{name} {args}) (Spec.{name} {args})\n"));
+            goals.push_str(&format!("\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params}Same (Code.{name} {args}) (Spec.{name} {args})\n"));
             lib.push_str(&format!("\nchecked_{name} : Goals.Goal_{name}\n"));
             if authored.contains(name) {
                 lib.push_str(&format!("checked_{name} = Proof.proof_{name}\n"));

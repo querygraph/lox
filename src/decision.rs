@@ -4,7 +4,7 @@
 use crate::{
     circuit::{Circuit, Id, OFF, ON},
     frontend::Obligation,
-    rules::Rule,
+    rules::{Kind, Rule},
 };
 use anyhow::{Result, bail, ensure};
 use lox::{
@@ -211,17 +211,17 @@ pub fn reduce(
         .iter()
         .fold(Expr::lit(1, 1), |ok, o| ok.both(o.condition.clone()));
     let args = word::params(f, false);
-    let params = word::params(f, true);
+    let params = word::quantifiers(f);
     let name = &f.name;
     let mut defined = f.clone();
     defined.name = format!("safe_{name}");
     defined.body = safe.clone();
     let mut models = vec![f.clone(), defined];
-    let identical = !rule.post && rule.actual == rule.expected;
+    let identical = rule.kind == Kind::Equality && rule.actual == rule.expected;
     let mut bit = safe;
     let mut claim = format!("Code.safe_{name} {args}");
-    if !identical {
-        let (mut eq, mut text) = if rule.post {
+    if !identical && rule.kind != Kind::Safety {
+        let (mut eq, mut text) = if rule.kind == Kind::Postcondition {
             (
                 rule.actual.clone(),
                 format!("Spec.{name} {args} (Code.{name} {args})"),
@@ -303,11 +303,14 @@ pub fn reduce(
                 .map(|(x, w)| word::render(&Expr::lit(*w, *x), &mut used))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let used = used.into_iter().collect::<Vec<_>>().join(", ");
+            let used = used
+                .into_iter()
+                .map(|s| format!(", {s}"))
+                .collect::<String>();
             fs::write(
                 src.join("Goals.antt"),
                 format!(
-                    "{imports}, {used}\n\n{proposition}\nabbrev pub Goal_failure_{name} : Type 0\nGoal_failure_{name} = Word.Same (decision_{name} {values}) Word.off\n"
+                    "{imports}{used}\n\n{proposition}\nabbrev pub Goal_failure_{name} : Type 0\nGoal_failure_{name} = Word.Same (decision_{name} {values}) Word.off\n"
                 ),
             )?;
             fs::write(
@@ -329,7 +332,7 @@ pub fn reduce(
     fs::write(
         src.join("Goals.antt"),
         format!(
-            "{imports}\n\n{proposition}\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → {typ}\n"
+            "{imports}\n\n{proposition}\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params}{typ}\n"
         ),
     )?;
     let term = if identical {

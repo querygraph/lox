@@ -78,6 +78,7 @@ pub struct Translation {
     pub domain: Vec<String>,
     pub exit: Option<Expr>,
     pub output_signed: bool,
+    pub output_void: bool,
     pub standard: Vec<StandardParam>,
     pub instances: Vec<String>,
 }
@@ -91,7 +92,7 @@ pub struct Obligation {
 impl Translation {
     pub fn into_total(self) -> Result<Function> {
         ensure!(
-            self.exit.is_none(),
+            !self.output_void && self.exit.is_none(),
             "a verification condition is not an executable model"
         );
         if let Some(o) = self.obligations.first() {
@@ -426,6 +427,13 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
+    fn void_return(&self) -> bool {
+        self.stack
+            .last()
+            .and_then(|f| f.get_result_type())
+            .is_some_and(|t| t.get_canonical_type().get_kind() == TypeKind::Void)
+    }
+
     fn lower(&self, f: Entity<'a>, actuals: Vec<Data>) -> Result<Expr> {
         ensure!(!f.is_variadic(), "variadic function");
         if f.get_kind() == K::Method && !f.is_static_method() {
@@ -463,7 +471,8 @@ impl<'a> Lower<'a, '_> {
             args.into_iter().zip(actuals).collect(),
         )?;
         ensure!(
-            body.bits == width(f.get_result_type().context("no return type")?)?,
+            self.void_return()
+                || body.bits == width(f.get_result_type().context("no return type")?)?,
             "unknown return conversion"
         );
         Ok(body)
@@ -471,17 +480,27 @@ impl<'a> Lower<'a, '_> {
 }
 
 pub fn analyze(f: Entity) -> Result<Translation> {
-    translate(f, None)
+    translate(f, None, false)
 }
 
 pub fn for_rules(clang: &clang::Clang, f: Entity, rules: &[String]) -> Result<Translation> {
-    translate(f, induction::plan(clang, f, rules)?)
+    translate(
+        f,
+        induction::plan(clang, f, rules)?,
+        rules.iter().any(|r| r == "safe"),
+    )
 }
 
-fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
+fn translate(f: Entity, plan: Option<induction::Plan>, safety: bool) -> Result<Translation> {
     ensure!(
         matches!(f.get_kind(), K::FunctionDecl | K::Method),
         "expected a function or method"
+    );
+    let result = f.get_result_type().context("missing result type")?;
+    let output_void = result.get_canonical_type().get_kind() == TypeKind::Void;
+    ensure!(
+        !output_void || safety,
+        "void functions require a safety-only assessment"
     );
     let mut params = Vec::new();
     let mut actuals = Vec::new();
@@ -563,10 +582,6 @@ fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
         }
         inputs.extend(sorted);
     }
-    ensure!(
-        !inputs.is_empty(),
-        "expected at least one argument or field read"
-    );
     let (file, line, _) = f
         .get_location()
         .context("missing source location")?
@@ -589,7 +604,8 @@ fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
         obligations,
         domain,
         exit,
-        output_signed: signed(f.get_result_type().context("missing result type")?),
+        output_signed: signed(result),
+        output_void,
         standard,
         instances: ctx.instances.into_inner().into_iter().collect(),
     })
