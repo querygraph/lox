@@ -49,6 +49,28 @@ int main() {
     if (hstep(xy,ordered)!=(m^(m>>32)) || hfin(xy)!=(xy*0xd6e8feb86659fd93ull>>32)) return 25;
     if (mix64(xy)!=expected_mix(xy) || hash2(xy,ordered)!=expected_pair(xy,ordered)) return 26;
     if (hash3(xy,ordered,i)!=expected_pair(expected_pair(xy,ordered),i)) return 27;
+    if (is_open(x) != ((x >> 26) & 1)) return 28;
+    uint64_t rate = (i & 255) + 1u;
+    uint64_t earned = 8192 + rate * (xy - x - i) / 16;
+    uint64_t allowance = earned < y + ordered ? 128 : ordered;
+    if (probe_next(xy, rate, 128, i, ordered, y, x) != allowance) return 29;
+    int32_t delta = int32_t(y - x);
+    if (in_reach(x, y) != (delta > -33554432 && delta < 33554432)) return 30;
+    uint32_t mark = i & 63u;
+    uint32_t link = make_link(x,y,mark);
+    if (link != (uint32_t(y - x + 33554432u) * 64 + mark)) return 31;
+    if (linked_row(x,link) != x + link/64 - 33554432u) return 32;
+    if (!same_mark(mark,link) || same_mark(x,y) != (x%64 == y%64)) return 33;
+    uint32_t tag = x & 15u;
+    uint64_t first = (uint64_t(x & 143u)<<32) + y;
+    for (unsigned names=0; names<=1; ++names) {
+      uint32_t c = names || (tag != 4 && tag != 5) ? x : 0;
+      uint64_t second = (uint64_t(i)<<32) + c;
+      uint64_t key = tag == 3
+        ? (0x9e3779b97f4a7c15ull*y + 0xd1b54a32d192ed03ull*i) >> 32
+        : expected_pair(expected_pair(first,second), x+y);
+      if (node_hash(x,y,i,x,x+y,names) != key) return 34;
+    }
     x = y;
   }
 }

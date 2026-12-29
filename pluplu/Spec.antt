@@ -1,5 +1,7 @@
 from lox.Word use W32, W64, zero4, zero8, zero16, zero32, and32, nz32, lt32, lt64, choose, shr32_1
 from lox.Word use inv1, and1, ones32
+from lox.Word use shl32_2, shl64_32, shr64_4, sub64, or64, lit64_2000,
+  lit32_3f, lit32_8f, lit32_2000000, lit32_3ffffff, lit32_4000000
 from lox.Word use xor32, xor64, or32, and64, low, udiv32, udiv64, shr32_2, shr32_8, shr32_16, shl32_4, shr64_8, shr64_16
 from lox.Word use lit32_2, lit32_f, lit32_3fffffff, lit32_80000000, lit32_9e3779b1
 from lox.Word use lit64_a, lit64_10, lit64_14, lit64_28, lit64_ff000000ff, lit64_f424000000064, lit64_271000000001, lit64_d6e8feb86659fd93, lit64_7f4a7c159e3779b9
@@ -147,3 +149,43 @@ hash2 a b = mix64 (add64 (add64 (mul64 a lit64_9e3779b97f4a7c15) b) lit64_7f4a7c
 
 abbrev pub hash3 : W64 → W64 → W64 → W64
 hash3 a b c = hash2 (hash2 a b) c
+
+-- Locals occupy the high bit of a 27-bit value index.
+abbrev pub is_open : W32 → Bit
+is_open v = nz32 (and32 v lit32_4000000)
+
+-- Probe earnings are counted in sixteenths. Subtract work inside
+-- probes before crediting the outside steps. All operations wrap.
+abbrev pub earnings : W64 → W64 → W64 → W64 → W64
+earnings steps start inside rate = add64 lit64_2000 (shr64_4 (mul64 rate (sub64 (sub64 steps start) inside)))
+
+abbrev pub probe_next : W64 → W64 → W64 → W64 → W64 → W64 → W64 → W64
+probe_next steps rate brief inside limit lost start = choose (inv1 (lt64 (earnings steps start inside rate) (add64 lost limit))) limit brief
+
+-- A link holds a biased 26-bit offset followed by a six-bit mark.
+abbrev pub biased : W32 → W32 → W32
+biased base row = add32 (sub32 row base) lit32_2000000
+
+abbrev pub make_link : W32 → W32 → W32 → W32
+make_link base row mark = or32 (shl32_4 (shl32_2 (biased base row))) mark
+
+abbrev pub in_reach : W32 → W32 → Bit
+in_reach base row = lt32 (sub32 (biased base row) lit32_1) lit32_3ffffff
+
+abbrev pub linked_row : W32 → W32 → W32
+linked_row base link = add32 (sub32 base lit32_2000000) (shr32_4 (shr32_2 link))
+
+abbrev pub same_mark : W32 → W32 → Bit
+same_mark x y = inv1 (nz32 (and32 (xor32 x y) lit32_3f))
+
+-- The table treats applications specially and can ignore binder names.
+-- The retained header consists of the low tag and bit seven.
+abbrev pub join_key : W32 → W32 → W64
+join_key hi lo = or64 (shl64_32 (wide hi)) (wide lo)
+
+abbrev pub keyed_node : W32 → W32 → W32 → W32 → W32 → W64
+keyed_node w a b c d = hash3 (join_key (and32 w lit32_8f) a) (join_key b c) (wide d)
+
+abbrev pub node_hash : W32 → W32 → W32 → W32 → W32 → Bit → W64
+node_hash w a b c d names = choose (eq32 (node_tag w) lit32_3) (app_hash a b)
+  (choose (and1 (inv1 names) (is_binder_tag (node_tag w))) (keyed_node w a b zero32 d) (keyed_node w a b c d))

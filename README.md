@@ -27,7 +27,7 @@ lox verify ../pluplu build/checked
 A directory selects the bundled [specification](pluplu/Spec.antt) and
 [proofs](pluplu/Proof.antt). Lox reads the source list from PluPlu's Makefile,
 compiles each unit with `-std=c++23 -O3`, and compares the linked program
-with a direct FTLC build. The [36 selected definitions](src/pluplu.rs)
+with a direct FTLC build. The [43 selected definitions](src/pluplu.rs)
 include the following examples.
 
 | Selected definition | Equality checked for all input words |
@@ -50,9 +50,13 @@ include the following examples.
 | `eight_digits` | Evaluate the packed-byte formula. The native test compares valid digits with decimal arithmetic |
 | `Reader::most_lets`, `Reader::most_crefs` | Compute file-size budgets with integer division |
 | `mix64`, `hash2`, `hash3`, `hstep`, `hfin` | Match the word recurrences used for table lookups |
+| `FK::is_open` | Test the high bit of a 27-bit value ID |
+| `ProbeBudget::next` | Select a full or short allowance from the work already charged |
+| `make_link`, `in_reach`, `linked_row`, `same_mark` | Encode a relative row and six-bit mark, check the displacement and recover the row |
+| `RStore::node_hash` | Choose the lookup key for applications and other terms, respecting the binder-name policy |
 
 The [live tests](tests/bridge.rs) include PluPlu's actual `store.h` in a
-small client and prove two composition laws in addition to the 36
+small client and prove two composition laws in addition to the 43
 individual claims. Every 32-bit offset satisfies
 `row_at(row_number(x)) + x % 3 == x`. In the other direction
 `row_number(row_at(i)) == i` holds for every `i <= 1431655765`.
@@ -421,7 +425,7 @@ On the Apple silicon FTLC build of PluPlu `97618d1`, 20 units contained
 1,307 definitions. The inventory found 46 word bodies, seven conditional
 ones, three for safety only, four state transitions and 1,247 outside the fragment. Three of the
 word bodies are platform-dependent branches. The portable project profile
-selects 36. These counts can change with the compiler target and checkout.
+checks the other 43. These counts can change with the compiler target and checkout.
 
 The live regression also checks the original definitions of `FK::skipped`,
 `Worker::hexval` and `lit_mask` for safety, and a case-folding specification
