@@ -21,9 +21,22 @@ pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
 }
 
 pub fn compile(ftlc: &Path, path: &Path, obj: &Path, generated: bool) -> Result<String> {
+    compile_in(ftlc, path, obj, generated, None)
+}
+
+pub fn compile_in(
+    ftlc: &Path,
+    path: &Path,
+    obj: &Path,
+    generated: bool,
+    search: Option<&Path>,
+) -> Result<String> {
     let invoke = |mode: &str| {
         let mut cmd = Command::new(ftlc);
         cmd.args(FLAGS).arg(mode);
+        if let Some(root) = search {
+            cmd.arg("-I").arg(root);
+        }
         // FTLC embeds the source path. Stdin keeps generated units reproducible.
         if generated {
             cmd.args(["-x", "c++", "-"]).stdin(fs::File::open(path)?);

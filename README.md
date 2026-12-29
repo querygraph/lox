@@ -48,6 +48,32 @@ The reference implementation is named `ref_pair_key` in AnTT. The
 claims cover selected helpers. The remaining functions, concurrent access,
 memory management and Lean kernel correctness are outside the claims.
 
+## Supply a C++ model to Rat
+
+Run `lox claims REQUEST.json --out NEW` from the project snapshot. A
+request for one definition looks like this.
+
+```json
+{
+  "format": "engine-request-1", "engine": "lox", "operation": "model",
+  "root": ".", "target": "aarch64-macos",
+  "units": [{"name":"under", "source":"bridge/under.cpp", "symbol":"FK::under"}],
+  "claims": [], "supplied": []
+}
+```
+
+The requested target must match the actual FTLC unit. The runner prints an
+`engine-run-1` summary. Rat reads `NEW/result.json` for the measured inputs
+and forwards `report.json`, `src/Code.antt` and `src/Word.antt` to the
+consumer. The model itself asserts no equality. Box can check that claim
+using both kernels. For a manual extraction use
+`lox model bridge/under.cpp --project-root . --only FK::under --out NEW`.
+
+These snapshot modes take literal quoted includes inside the project. They
+track the including directory and then the root, including absent files
+that could later shadow a header. They reject symbolic links and untracked
+inputs. Rat supplies a stable snapshot and controls cache reuse.
+
 ## Try both directions
 
 Save this as `pick.cpp`.

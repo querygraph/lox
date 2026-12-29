@@ -4,10 +4,10 @@
 to open a mixed project in Rox, state a property in the language of the code,
 see what was checked and replay the proof after an edit.
 
-**Unification comes first.** Pause new language coverage in Vox, Rox, Box
-and Lox until the joint workflow below passes. The combined editor preview
-and Blood–C++ bridge already work. The shared execution interface and
-project commands below are the next milestone.
+**Rox leads unification.** The combined editor preview and Blood–C++
+bridge already work. The shared execution interface and project commands
+below are the next milestone. Lox and Box continue language coverage work
+in parallel, preserving the agreed engine interfaces and joint tests.
 
 ## Today
 
@@ -109,10 +109,9 @@ reader move from a count to the exact source, property, tool and proof.
 
 ## First milestone and owners
 
-**Rat on Morro Bay coordinates UniRox.** Rat keeps one list of owners,
-dependencies, pinned revisions and test results. Rox owns the integration
-branch. Rat and Rox jointly review the request and result examples before
-the four engines implement them.
+**Rox coordinates UniRox** and owns the integration branch. Rat owns
+builds, proof execution, replay and the Den. Rat and Rox jointly review
+the request and result examples before the four engines implement them.
 
 Start with one mixed project. From a clean checkout a contributor should be
 able to run `rox check .` on the [Blood and C++ example](https://github.com/querygraph/rox/tree/lox/rox-interop/box-antt/examples),
@@ -157,7 +156,7 @@ the owners. Rox runs the same cases in CI and records the first failing step.
 4. Restore all inputs, replay successfully and compare with the baseline.
    Run one Rust and one OxCaml example through the same workflow.
 
-Resume language expansion when all four engines pass through Rat and Rox
+The milestone is complete when all four engines pass through Rat and Rox
 from a clean checkout, the mixed example passes the edit and repair cycle,
 and CLI and editor agree on coverage and proof status. Rat records the
 tested revisions and Rox records the expected user-visible results.

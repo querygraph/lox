@@ -1,6 +1,7 @@
 //! Lox checks C++23 word functions with AnTT and compiles AnTT back to FTLC.
 mod arena;
 mod assess;
+mod claims;
 mod cpp;
 mod frontend;
 mod outline;
@@ -30,6 +31,8 @@ use std::{
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum Action {
+    /// Provide the C++ model requested by Rat from a project snapshot.
+    Claims,
     /// Review unfinished claims from a verdicts-1 report.
     Work,
     /// Compare an independent baseline with a second set of verdicts.
@@ -70,6 +73,9 @@ struct Options {
     /// Select a function, repeatable.
     #[arg(long, value_name = "NAME")]
     only: Vec<String>,
+    /// Resolve files below this root and emit a relocatable C++ model.
+    #[arg(long)]
+    project_root: Option<PathBuf>,
     /// AnTT specification (default FILE.antt).
     #[arg(long)]
     spec: Option<PathBuf>,
@@ -203,11 +209,14 @@ fn compare(dir: &Path, fresh: &Value, claims: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn build(opt: &Options, dir: &Path) -> Result<Value> {
-    let source = opt
-        .input
-        .canonicalize()
-        .with_context(|| format!("cannot open {}", opt.input.display()))?;
+fn build(opt: &Options, dir: &Path, snapshot: Option<&claims::Snapshot>) -> Result<Value> {
+    let source = if let Some(s) = snapshot {
+        s.path()
+    } else {
+        opt.input
+            .canonicalize()
+            .with_context(|| format!("cannot open {}", opt.input.display()))?
+    };
     let ftlc = compiler(opt)?;
     let version = String::from_utf8(frontend::output(Command::new(&ftlc).arg("--version"))?)?;
     let version = version
@@ -218,6 +227,13 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
     frontend::check_platform(&ftlc)?;
     let mut report = json!({"format":"lox-check-1","input":source,"ftlc":version,"flags":frontend::FLAGS,"libclang":clang::get_version(),
         "compiler_sha256":digest(fs::read(&ftlc)?)});
+    if let Some(s) = snapshot {
+        let library = clang_sys::get_library().context("libclang was not loaded")?;
+        report["libclang_sha256"] = json!(digest(fs::read(library.path())?));
+        if s.include_root().is_some() {
+            report["flags"] = json!(["-std=c++23", "-O3", "-I", "."]);
+        }
+    }
     let mut units = Vec::new();
     let mut coverage = cpp::Coverage::default();
     let mut fs: Vec<Function> = Vec::new();
@@ -225,8 +241,19 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
         let obj = dir
             .join(path.file_name().context("no filename")?)
             .with_extension("o");
-        let text = frontend::compile(&ftlc, path, &obj, generated)?;
-        let record = unit::read(path, &obj, generated)?;
+        let text = frontend::compile_in(
+            &ftlc,
+            path,
+            &obj,
+            generated,
+            snapshot.and_then(claims::Snapshot::include_root),
+        )?;
+        let mut record = unit::read(path, &obj, generated)?;
+        let hash = if let Some(s) = snapshot {
+            digest(s.normalize(&text, &mut record)?)
+        } else {
+            digest(&text)
+        };
         let models = frontend::parse(&clang, &text, |root, parsed| {
             if source.is_dir() {
                 coverage.inspect(root, parsed, path, dir)?;
@@ -254,7 +281,7 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
             fs.extend(functions);
         }
         let mut info = json!({"source":if generated {Path::new("generated.cpp")} else {path},
-            "selected":targets,"bindings":bindings,"preprocessed_sha256":digest(&text),"ftlc_unit":record});
+            "selected":targets,"bindings":bindings,"preprocessed_sha256":hash,"ftlc_unit":record});
         if opt.action == Action::Model {
             fs::remove_file(&obj)?;
         } else {
@@ -317,7 +344,7 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
         let sibling = source.with_extension("antt");
         spec = match &opt.spec {
             Some(path) => Some(fs::read_to_string(path)?),
-            None if sibling.is_file() => Some(fs::read_to_string(sibling)?),
+            None if snapshot.is_none() && sibling.is_file() => Some(fs::read_to_string(sibling)?),
             None => None,
         };
         ensure!(
@@ -378,6 +405,9 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
             .collect::<Vec<_>>()
     );
     report["sha256"] = artifacts(dir)?;
+    if let Some(s) = snapshot {
+        s.finish(&mut report)?;
+    }
     fs::write(dir.join("report.json"), serde_json::to_vec_pretty(&report)?)?;
     if let Some(saved) = &opt.saved {
         compare(saved, &report, &claims)?;
@@ -386,7 +416,17 @@ fn build(opt: &Options, dir: &Path) -> Result<Value> {
     Ok(report)
 }
 
-fn run(opt: &Options) -> Result<()> {
+fn run(opt: &mut Options) -> Result<()> {
+    let request = if opt.action == Action::Claims {
+        Some(claims::request(opt)?)
+    } else {
+        None
+    };
+    let snapshot = opt
+        .project_root
+        .as_ref()
+        .map(|_| claims::Snapshot::open(opt))
+        .transpose()?;
     if matches!(opt.action, Action::Work | Action::Compare | Action::Status) {
         return reports::run(opt);
     }
@@ -436,7 +476,11 @@ fn run(opt: &Options) -> Result<()> {
     }
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
-    let report = build(opt, dir)?;
+    let report = build(opt, dir, snapshot.as_ref())?;
+    let engine_run = request
+        .as_ref()
+        .map(|req| claims::result(req, opt, &report, dir))
+        .transpose()?;
     if let Some(out) = &opt.out {
         if let Some(p) = out.parent() {
             fs::create_dir_all(p)?;
@@ -449,11 +493,14 @@ fn run(opt: &Options) -> Result<()> {
             .keys()
             .map(String::as_str)
             .chain(["report.json"])
+            .chain(engine_run.as_ref().map(|_| "result.json"))
         {
             fs::copy(dir.join(key), out.join(key))?;
         }
     }
-    if opt.json {
+    if let Some(run) = engine_run {
+        println!("{run}");
+    } else if opt.json {
         println!("{report}");
     } else if opt.action == Action::Model {
         print!("{}", fs::read_to_string(dir.join("src/Code.antt"))?);
@@ -510,8 +557,8 @@ impl std::fmt::Display for Reported {
 impl std::error::Error for Reported {}
 
 fn main() -> ExitCode {
-    let opt = Options::parse();
-    if let Err(e) = run(&opt) {
+    let mut opt = Options::parse();
+    if let Err(e) = run(&mut opt) {
         if let Some(r) = e.downcast_ref::<Reported>() {
             return ExitCode::from(r.0);
         }

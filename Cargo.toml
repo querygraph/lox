@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 clang = { version = "2.1", features = ["runtime", "clang_10_0"] }
+clang-sys = { version = "1", features = ["runtime"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 num-bigint = "0.4"
 num-integer = "0.1"
