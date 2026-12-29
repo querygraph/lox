@@ -4,23 +4,47 @@
 use anyhow::{Context, Result, bail, ensure};
 use clang::{Entity, EntityKind as K, EvaluationResult as Value, Type, TypeKind};
 use lox::{
+    integer::{apply, cast},
     ir::{Expr, Function},
     layout::word,
-    ops::{binary, convert},
+    ops::binary,
 };
 use std::cell::{Cell, RefCell};
+
+fn signed(t: Type) -> bool {
+    matches!(
+        t.get_canonical_type().get_kind(),
+        TypeKind::SChar
+            | TypeKind::CharS
+            | TypeKind::Short
+            | TypeKind::Int
+            | TypeKind::Long
+            | TypeKind::LongLong
+    )
+}
 
 fn width(t: Type) -> Result<u8> {
     let t = t.get_canonical_type();
     ensure!(!t.is_volatile_qualified(), "volatile access");
     match t.get_kind() {
         TypeKind::Bool => Ok(1),
-        TypeKind::UInt | TypeKind::ULong | TypeKind::ULongLong => {
+        TypeKind::CharS
+        | TypeKind::CharU
+        | TypeKind::SChar
+        | TypeKind::UChar
+        | TypeKind::Short
+        | TypeKind::UShort
+        | TypeKind::Int
+        | TypeKind::Long
+        | TypeKind::LongLong
+        | TypeKind::UInt
+        | TypeKind::ULong
+        | TypeKind::ULongLong => {
             let n = (t
                 .get_sizeof()
                 .map_err(|_| anyhow::anyhow!("incomplete type"))?
                 * 8) as u8;
-            ensure!(word(n), "unsupported width {n}");
+            ensure!(matches!(n, 8 | 16 | 32 | 64), "unsupported width {n}");
             Ok(n)
         }
         _ => bail!("unsupported type {}", t.get_display_name()),
@@ -39,6 +63,7 @@ type Bindings<'a> = Vec<(Entity<'a>, Data)>;
 pub struct Input {
     pub path: String,
     pub bits: u8,
+    pub signed: bool,
 }
 
 pub struct Translation {
@@ -47,6 +72,7 @@ pub struct Translation {
     pub obligations: Vec<Obligation>,
     pub domain: Vec<String>,
     pub exit: Option<Expr>,
+    pub output_signed: bool,
 }
 
 #[derive(Clone)]
@@ -78,14 +104,17 @@ struct ContextInputs {
 }
 
 impl ContextInputs {
-    fn read(&self, path: String, bits: u8) -> Result<Expr> {
+    fn read(&self, path: String, bits: u8, signed: bool) -> Result<Expr> {
         let mut fields = self.projections.borrow_mut();
         let index = if let Some(i) = fields.iter().position(|f| f.path == path) {
-            ensure!(fields[i].bits == bits, "inconsistent types for {path}");
+            ensure!(
+                fields[i].bits == bits && fields[i].signed == signed,
+                "inconsistent types for {path}"
+            );
             i
         } else {
             ensure!(fields.len() < 128, "too many record fields");
-            fields.push(Input { path, bits });
+            fields.push(Input { path, bits, signed });
             fields.len() - 1
         };
         Ok(Expr::arg(bits, self.params.len() + index))
@@ -121,6 +150,18 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
+    fn operation(&self, op: &str, n: u8, x: Expr, y: Expr, signed: bool) -> Result<Expr> {
+        let result = apply(op, n, x, y, signed).map_err(anyhow::Error::msg)?;
+        if let Some(ok) = result.condition {
+            let condition = match lox::evaluate::run(&ok, &[]) {
+                Some(k) => Expr::lit(1, k),
+                None => ok,
+            };
+            self.require(condition, result.reason);
+        }
+        Ok(result.value)
+    }
+
     fn expression(&self, node: Entity<'a>, args: &[(Entity<'a>, Data)]) -> Result<Expr> {
         let budget = self.budget.get();
         ensure!(budget > 0, "word expression is too large");
@@ -135,10 +176,13 @@ impl<'a> Lower<'a, '_> {
             ensure!(word(bits) && v >= 0, "unsupported enum constant");
             return Ok(Expr::lit(bits, v as u64));
         }
-        if kind == K::IntegerLiteral || kind == K::BoolLiteralExpr {
+        if matches!(
+            kind,
+            K::IntegerLiteral | K::BoolLiteralExpr | K::CharacterLiteral
+        ) {
             let value = match node.evaluate() {
                 Some(Value::UnsignedInteger(x)) => x,
-                Some(Value::SignedInteger(x)) if x >= 0 => x as u64,
+                Some(Value::SignedInteger(x)) => x as u64,
                 _ => bail!("invalid literal"),
             };
             let bits = if kind == K::BoolLiteralExpr {
@@ -146,7 +190,10 @@ impl<'a> Lower<'a, '_> {
             } else {
                 (t.get_sizeof().unwrap_or(0) * 8) as u8
             };
-            ensure!(bits == 1 || word(bits), "unsupported literal width");
+            ensure!(
+                matches!(bits, 1 | 8 | 16 | 32 | 64),
+                "unsupported literal width"
+            );
             return Ok(Expr::lit(bits, value));
         }
         let n = width(t)?;
@@ -197,7 +244,11 @@ impl<'a> Lower<'a, '_> {
                             matches!(leaf.get_kind(), K::IntegerLiteral | K::BoolLiteralExpr),
                             "expected literal initializer"
                         );
-                        return Ok(convert(n, self.expression(*value, &[])?));
+                        return Ok(cast(
+                            n,
+                            value.get_type().is_some_and(signed),
+                            self.expression(*value, &[])?,
+                        ));
                     }
                 }
                 bail!("unsupported reference {}", r.get_name().unwrap_or_default())
@@ -207,6 +258,7 @@ impl<'a> Lower<'a, '_> {
                 | K::ParenExpr
                 | K::CStyleCastExpr
                 | K::StaticCastExpr
+                | K::InitListExpr
                 | K::FunctionalCastExpr,
                 [x],
             ) => {
@@ -214,8 +266,9 @@ impl<'a> Lower<'a, '_> {
                     kind != K::UnexposedExpr || node.get_range() == x.get_range(),
                     "unrecognized conversion"
                 );
-                Ok(convert(n, read(x)?))
+                Ok(cast(n, x.get_type().is_some_and(signed), read(x)?))
             }
+            (K::InitListExpr, []) => Ok(Expr::lit(n, 0)),
             (K::BinaryOperator, [x, y]) => {
                 let op = execute::operator(node, *x, *y)?;
                 let lhs = read(x)?;
@@ -224,7 +277,7 @@ impl<'a> Lower<'a, '_> {
                     "||" => self.under(lhs.clone().not_bit()).expression(*y, args)?,
                     _ => read(y)?,
                 };
-                binary(&op, n, lhs, rhs).map_err(anyhow::Error::msg)
+                self.operation(&op, n, lhs, rhs, x.get_type().is_some_and(signed))
             }
             (K::UnaryOperator, [x]) => {
                 let tokens = node.get_range().context("no unary range")?.tokenize();
@@ -234,7 +287,10 @@ impl<'a> Lower<'a, '_> {
                     .get_spelling();
                 let a = read(x)?;
                 if op == "-" && a.bits == n && word(n) {
-                    return Ok(Expr::app(n, &format!("sub{n}"), vec![Expr::lit(n, 0), a]));
+                    return self.operation("-", n, Expr::lit(n, 0), a, signed(t));
+                }
+                if op == "+" && a.bits == n {
+                    return Ok(a);
                 }
                 ensure!(
                     matches!(op.as_str(), "!" | "~") && a.bits == n,
@@ -455,5 +511,6 @@ fn translate(f: Entity, plan: Option<induction::Plan>) -> Result<Translation> {
         obligations,
         domain,
         exit,
+        output_signed: signed(f.get_result_type().context("missing result type")?),
     })
 }

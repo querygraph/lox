@@ -1,6 +1,14 @@
 // Linked to the generated FTLC unit without any proof runtime.
 #include "generated.h"
 
+static uint64_t expected_mix(uint64_t x) {
+  for (unsigned k = 0; k < 2; k++) x = (x ^ (x >> 32)) * 0xd6e8feb86659fd93ull;
+  return x ^ (x >> 32);
+}
+static uint64_t expected_pair(uint64_t x, uint64_t y) {
+  return expected_mix(x*0x9e3779b97f4a7c15ull + y + 0x7f4a7c159e3779b9ull);
+}
+
 int main() {
   uint32_t x = 0;
   for (uint32_t i = 0; i < 65536; ++i) {
@@ -25,6 +33,22 @@ int main() {
     if (run_of(y, x) != xy) return 15;
     if (list_op(x, y, x, 2, 3, 4) != (x != 0xffffffffu)) return 16;
     if (list_op(0xffffffffu, x, y, 0xffffffffu, 3, 4)) return 17;
+    if (name_len(x) != x % (1u<<30) || name_kind(x) != x / (1u<<30)) return 18;
+    if (row_number(x) != x / 3) return 19;
+    if (list_arity(x,y,x,x)!=2 || list_arity(x,x,x+1,y)!=4 || list_arity(x,x+1,x+2,x+3)!=3) return 20;
+    if (newest(x,y) != (int32_t(x) >= int32_t(y) ? x : y)) return 21;
+    uint32_t value = x % 100000000u, digits = value;
+    uint64_t packed = 0;
+    for (unsigned k=0; k<8; ++k) { packed = (packed<<8) | (digits%10); digits/=10; }
+    if (eight_digits(packed) != value) return 22;
+    if (most_lets(xy) != xy/40+16 || most_crefs(xy) != xy/20+16) return 23;
+    uint32_t r=x/3;
+    uint32_t group=((r/16)*0x9e3779b1u)/128;
+    if (wide_place(x,y) != ((group*16 + r%16) & y)) return 24;
+    uint64_t m = (xy ^ ordered) * 0x9e3779b97f4a7c15ull;
+    if (hstep(xy,ordered)!=(m^(m>>32)) || hfin(xy)!=(xy*0xd6e8feb86659fd93ull>>32)) return 25;
+    if (mix64(xy)!=expected_mix(xy) || hash2(xy,ordered)!=expected_pair(xy,ordered)) return 26;
+    if (hash3(xy,ordered,i)!=expected_pair(expected_pair(xy,ordered),i)) return 27;
     x = y;
   }
 }

@@ -21,7 +21,16 @@ pub fn run(e: &Expr, args: &[u64]) -> Option<u64> {
                 "lt" => u64::from(a < b()?),
                 "eq" => u64::from(a == b()?),
                 "nz" => u64::from(a != 0),
-                "low" | "wide" => a,
+                "low" | "wide" | "zx" => a,
+                "sx" => {
+                    let w = xs[0].bits;
+                    if a >> (w - 1) == 1 { a | !mask(w) } else { a }
+                }
+                "msb" => a >> (xs[0].bits - 1),
+                "vshl" => a << (b()? & (u64::from(e.bits) - 1)),
+                "vshr" => a >> (b()? & (u64::from(e.bits) - 1)),
+                "udiv" => a.checked_div(b()?).unwrap_or(u64::MAX),
+                "urem" => a.checked_rem(b()?).unwrap_or(a),
                 "add" => a.wrapping_add(b()?),
                 "sub" => a.wrapping_sub(b()?),
                 "mul" => a.wrapping_mul(b()?),
@@ -93,6 +102,7 @@ pub fn witness(
     ]);
     for i in 0..64 {
         candidates.insert(1 << i);
+        candidates.insert((1u64 << i) - 1);
     }
     values(actual, &mut candidates);
     values(expected, &mut candidates);
@@ -128,6 +138,19 @@ pub fn witness(
                 .collect::<Vec<_>>();
             if let Some(bad) = check(&xs) {
                 return Some(bad);
+            }
+        }
+    }
+    if widths.len() == 2 {
+        let endpoints = |n: u8| {
+            let min = 1u64 << (n - 1);
+            [0, 1, 2, 3, min - 1, min, mask(n) - 1, mask(n)]
+        };
+        for x in endpoints(widths[0]) {
+            for y in endpoints(widths[1]) {
+                if let Some(bad) = check(&[x, y]) {
+                    return Some(bad);
+                }
             }
         }
     }

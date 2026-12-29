@@ -226,9 +226,11 @@ impl<'a> Lower<'a, '_> {
         );
         let offset = self.inputs.params.len();
         for &i in &plan.written {
-            let x = self
-                .inputs
-                .read(format!("lox_head_{}", plan.slots[i]), initial[i].bits)?;
+            let x = self.inputs.read(
+                format!("lox_head_{}", plan.slots[i]),
+                initial[i].bits,
+                false,
+            )?;
             bindings[i].1 = Data::Scalar(x);
         }
         ensure!(

@@ -37,6 +37,15 @@ mux1 c x y = choose c x y
 abbrev pub nz1 : Bit → Bit
 nz1 x = x
 
+abbrev pub msb1 : Bit → Bit
+msb1 x = x
+
+abbrev pub bit1 : Bit → Bit
+bit1 x = x
+
+abbrev pub copies1 : Bit → Bit
+copies1 x = x
+
 -- Low bit of the sum, then carry out.
 abbrev pub adc1 : Bit → Bit → Bit → Bit × Bit
 adc1 x y c = (xor1 (xor1 x y) c, or1 (and1 x y) (and1 (xor1 x y) c))

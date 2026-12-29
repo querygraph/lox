@@ -1,5 +1,8 @@
 from lox.Word use W32, W64, zero4, zero8, zero16, zero32, and32, nz32, lt32, lt64, choose, shr32_1
 from lox.Word use inv1, and1, ones32
+from lox.Word use xor32, xor64, or32, and64, low, udiv32, udiv64, shr32_2, shr32_8, shr32_16, shl32_4, shr64_8, shr64_16
+from lox.Word use lit32_2, lit32_f, lit32_3fffffff, lit32_80000000, lit32_9e3779b1
+from lox.Word use lit64_a, lit64_10, lit64_14, lit64_28, lit64_ff000000ff, lit64_f424000000064, lit64_271000000001, lit64_d6e8feb86659fd93, lit64_7f4a7c159e3779b9
 from lox.Word use Bit, eq32, or1, add32, add64, sub32, mul32, mul64, wide, shr32_4, shr64_32,
   lit32_1, lit32_3, lit32_4, lit32_5, lit32_8, lit32_9, lit32_a, lit32_b,
   lit64_8, lit64_100, lit64_9e3779b97f4a7c15, lit64_d1b54a32d192ed03
@@ -84,3 +87,63 @@ list_op name concat get_d get_fin length set = and1 (inv1 (eq32 name ones32)) (o
 -- Half-open ranges are packed low endpoint first.
 abbrev pub run_of : W32 → W32 → W64
 run_of lo hi = (lo, hi)
+
+-- The two high bits distinguish the name kinds. The other thirty store length.
+abbrev pub name_kind : W32 → W32
+name_kind packed = shr32_16 (shr32_8 (shr32_4 (shr32_2 packed)))
+
+abbrev pub name_len : W32 → W32
+name_len packed = and32 packed lit32_3fffffff
+
+abbrev pub row_number : W32 → W32
+row_number offset = udiv32 offset lit32_3
+
+abbrev pub list_arity : W32 → W32 → W32 → W32 → W32
+list_arity name get_d length set = choose (eq32 name length) lit32_2 (choose (or1 (eq32 name set) (eq32 name get_d)) lit32_4 lit32_3)
+
+-- Signed order is unsigned order with the sign bit exchanged.
+abbrev pub newest : W32 → W32 → W32
+newest a b = choose (lt32 (xor32 b lit32_80000000) (xor32 a lit32_80000000)) a b
+
+-- Evaluate packed byte lanes first as pairs of decimal digits. The
+-- word claim holds for arbitrary bytes. Decimal meaning requires digits.
+abbrev pub digit_pairs : W64 → W64
+digit_pairs bytes = add64 (mul64 bytes lit64_a) (shr64_8 bytes)
+
+abbrev pub eight_digits : W64 → W32
+eight_digits bytes = (add64 (mul64 (and64 (digit_pairs bytes) lit64_ff000000ff) lit64_f424000000064) (mul64 (and64 (shr64_16 (digit_pairs bytes)) lit64_ff000000ff) lit64_271000000001)).1
+
+abbrev pub most_lets : W64 → W64
+most_lets bytes = add64 (udiv64 bytes lit64_28) lit64_10
+
+abbrev pub most_crefs : W64 → W64
+most_crefs bytes = add64 (udiv64 bytes lit64_14) lit64_10
+
+-- Preserve the lane within a group of sixteen, then apply the table mask.
+abbrev pub place_group : W32 → W32
+place_group row = shl32_4 (shr32_4 (shr32_2 (shr32_1 (mul32 (shr32_4 row) lit32_9e3779b1))))
+
+abbrev pub wide_place : W32 → W32 → W32
+wide_place offset mask = and32 (or32 (place_group (row_number offset)) (and32 (row_number offset) lit32_f)) mask
+
+-- Exact word recurrences used by the lookup tables.
+abbrev pub fold_high : W64 → W64
+fold_high x = xor64 x (shr64_32 x)
+
+abbrev pub hstep : W64 → W64 → W64
+hstep h x = fold_high (mul64 (xor64 h x) lit64_9e3779b97f4a7c15)
+
+abbrev pub hfin : W64 → W32
+hfin h = (mul64 h lit64_d6e8feb86659fd93).1
+
+abbrev pub mix_round : W64 → W64
+mix_round x = mul64 (fold_high x) lit64_d6e8feb86659fd93
+
+abbrev pub mix64 : W64 → W64
+mix64 x = fold_high (mix_round (mix_round x))
+
+abbrev pub hash2 : W64 → W64 → W64
+hash2 a b = mix64 (add64 (add64 (mul64 a lit64_9e3779b97f4a7c15) b) lit64_7f4a7c159e3779b9)
+
+abbrev pub hash3 : W64 → W64 → W64 → W64
+hash3 a b c = hash2 (hash2 a b) c

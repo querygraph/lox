@@ -8,6 +8,8 @@ type Res<T> = Result<T, String>;
 pub fn numeral(name: &str) -> Option<Expr> {
     let (ty, hex) = name.split_once('_')?;
     let n = match ty {
+        "lit8" => 8,
+        "lit16" => 16,
         "lit32" => 32,
         "lit64" => 64,
         _ => return None,
@@ -69,6 +71,17 @@ fn apply(op: &str, args: Vec<Expr>, defs: &[Function]) -> Res<Expr> {
     let bits = match op {
         "wide" if sizes == [32] => 64,
         "low" if sizes == [64] => 32,
+        _ if sizes == [n] && matches!(n, 8 | 16 | 32) && op == format!("sx{n}") => 2 * n,
+        _ if sizes == [n] && matches!(n, 8 | 16) && op == format!("zx{n}") => 2 * n,
+        _ if sizes == [n] && matches!(n, 16 | 32) && op == format!("low{}", n / 2) => n / 2,
+        _ if sizes == [n] && op == format!("msb{n}") => 1,
+        _ if word(n)
+            && sizes == [n, n]
+            && (op == format!("udiv{n}") || op == format!("urem{n}"))
+            && crate::evaluate::run(&args[1], &[]).is_some_and(|k| k != 0) =>
+        {
+            n
+        }
         "choose" if sizes.len() == 3 && n == 1 && sizes[1] == sizes[2] => sizes[1],
         _ if sizes == [n] && op == format!("nz{n}") => 1,
         _ if sizes == [n] && op == format!("inv{n}") => n,
@@ -102,7 +115,7 @@ fn apply(op: &str, args: Vec<Expr>, defs: &[Function]) -> Res<Expr> {
         }
         _ => return Err(format!("unsupported AnTT application {op} on {sizes:?}")),
     };
-    if !word(n) && n != 1 {
+    if !word(n) && !matches!(n, 1 | 8 | 16) {
         return Err(format!("unsupported width {n} for {op}"));
     }
     Ok(Expr::app(bits, op, args))
@@ -232,9 +245,11 @@ pub fn declarations(text: &str) -> Res<Vec<Function>> {
             .split('→')
             .map(|s| match s.trim() {
                 "Bit" => Ok(1),
+                "W8" => Ok(8),
+                "W16" => Ok(16),
                 "W32" => Ok(32),
                 "W64" => Ok(64),
-                _ => Err("expected Bit, W32 or W64"),
+                _ => Err("expected Bit, W8, W16, W32 or W64"),
             })
             .collect::<Result<Vec<u8>, _>>()?;
         let output = inputs.pop().ok_or("missing output")?;
@@ -288,6 +303,8 @@ pub fn declarations(text: &str) -> Res<Vec<Function>> {
 fn native(n: u8) -> &'static str {
     match n {
         1 => "bool",
+        8 => "uint8_t",
+        16 => "uint16_t",
         32 => "uint32_t",
         64 => "uint64_t",
         _ => unreachable!(),
@@ -329,7 +346,9 @@ fn cpp(x: &Expr) -> String {
             let code = op.trim_end_matches(|c: char| c.is_ascii_digit());
             match code {
                 "choose" => format!("({a} ? {} : {})", cpp(&xs[1]), cpp(&xs[2])),
-                "wide" | "low" | "nz" => format!("{}({a})", native(n)),
+                "wide" | "low" | "zx" | "nz" => format!("{}({a})", native(n)),
+                "sx" => format!("{}(int{}_t({a}))", native(n), xs[0].bits),
+                "msb" => format!("bool({a} >> {})", xs[0].bits - 1),
                 "inv" => format!("({}{a})", if n == 1 { "!" } else { "~" }),
                 _ if op.starts_with("sh") => format!(
                     "({a} {} {})",
@@ -341,6 +360,8 @@ fn cpp(x: &Expr) -> String {
                         "add" => "+",
                         "sub" => "-",
                         "mul" => "*",
+                        "udiv" => "/",
+                        "urem" => "%",
                         "and" if n == 1 => "&&",
                         "or" if n == 1 => "||",
                         "and" => "&",

@@ -100,3 +100,48 @@ fn reject_incomplete_evidence() {
         assert!(proof::evidence(&log.replace(before, after), &claims).is_err());
     }
 }
+
+#[test]
+#[ignore = "requires both AnTT kernels"]
+fn closed_integer_evaluations() {
+    use lox::{integer, ir::Function};
+    let mut code = vec![];
+    let mut spec = vec![];
+    let mut claims = vec![];
+    let inputs = [
+        ("/", 32, 37, 5, false, 7),
+        ("%", 32, 37, 5, false, 2),
+        ("/", 32, (-37i64) as u64, 5, true, (-7i64) as u64),
+        ("%", 32, (-37i64) as u64, 5, true, (-2i64) as u64),
+        ("/", 64, u64::MAX, 0x8000_0000_0000_0000, false, 1),
+        (
+            "%",
+            64,
+            u64::MAX,
+            0x8000_0000_0000_0000,
+            false,
+            0x7fff_ffff_ffff_ffff,
+        ),
+    ];
+    for (i, (op, n, x, y, sign, expected)) in inputs.into_iter().enumerate() {
+        let body = integer::apply(op, n, Expr::lit(n, x), Expr::lit(n, y), sign)
+            .unwrap()
+            .value;
+        let mut f = Function {
+            name: format!("case{i}"),
+            inputs: vec![1],
+            body,
+            location: "test".into(),
+        };
+        claims.push(format!("lox.checked_{}", f.name));
+        code.push(f.clone());
+        f.body = Expr::lit(n, expected);
+        spec.push(f);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    proof::project(dir.path(), &code, Some(&word::model(&spec)), None).unwrap();
+    if let Err(e) = proof::replay(dir.path(), &claims, 120) {
+        let log = std::fs::read_to_string(dir.path().join("kernels.log")).unwrap_or_default();
+        panic!("{e:#}\n{log}");
+    }
+}

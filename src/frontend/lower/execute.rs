@@ -102,7 +102,6 @@ impl<'a> Lower<'a, '_> {
                     .filter(|t| matches!(t.as_str(), "++" | "--"))
                     .collect::<Vec<_>>();
                 ensure!(which.len() == 1, "only standalone increment or decrement");
-                let bits = width(x.get_type().context("increment type")?)?;
                 (
                     *x,
                     if which[0] == "++" {
@@ -110,7 +109,7 @@ impl<'a> Lower<'a, '_> {
                     } else {
                         "-".into()
                     },
-                    Expr::lit(bits, 1),
+                    Expr::lit(32, 1),
                 )
             }
             (K::BinaryOperator | K::CompoundAssignOperator, [x, y]) => {
@@ -169,7 +168,24 @@ impl<'a> Lower<'a, '_> {
                 ensure!(old.bits == rhs.bits, "unsupported assignment conversion");
                 rhs.clone()
             } else {
-                binary(&op, old.bits, old.clone(), rhs.clone()).map_err(anyhow::Error::msg)?
+                let lsign = lhs.get_type().is_some_and(signed);
+                let rsign = children
+                    .get(1)
+                    .is_none_or(|e| e.get_type().is_some_and(signed));
+                let (lw, rw) = (old.bits.max(32), rhs.bits.max(32));
+                let (ls, rs) = (lsign || old.bits < 32, rsign || rhs.bits < 32);
+                let shift = matches!(op.as_str(), "<<" | ">>");
+                let w = if shift { lw } else { lw.max(rw) };
+                let sign = if shift || lw > rw {
+                    ls
+                } else if rw > lw {
+                    rs
+                } else {
+                    ls && rs
+                };
+                let x = cast(w, lsign, old.clone());
+                let y = cast(if shift { rw } else { w }, rsign, rhs.clone());
+                cast(old.bits, sign, self.operation(&op, w, x, y, sign)?)
             };
             check_size(&v)?;
             Ok(constant(v))

@@ -48,6 +48,41 @@ pub fn library() -> String {
         let t = ty(n);
         def(&t, "Type 0", "", &format!("{half} × {half}"));
         def(
+            &format!("msb{n}"),
+            &format!("{t} → Bit"),
+            " x",
+            &format!("msb{h} x.1"),
+        );
+        def(
+            &format!("bit{n}"),
+            &format!("Bit → {t}"),
+            " x",
+            &format!("(bit{h} x, {})", fill(h, false)),
+        );
+        def(
+            &format!("copies{n}"),
+            &format!("Bit → {t}"),
+            " x",
+            &format!("(copies{h} x, copies{h} x)"),
+        );
+        if h >= 8 {
+            def(
+                &format!("sx{h}"),
+                &format!("{half} → {t}"),
+                " x",
+                &format!("(x, copies{h} (msb{h} x))"),
+            );
+            if h < 32 {
+                def(
+                    &format!("zx{h}"),
+                    &format!("{half} → {t}"),
+                    " x",
+                    &format!("(x, zero{h})"),
+                );
+                def(&format!("low{h}"), &format!("{t} → {half}"), " x", "x.0");
+            }
+        }
+        def(
             &format!("mux{n}"),
             &format!("Bit → {t} → {t} → {t}"),
             " c x y",
@@ -101,6 +136,14 @@ pub fn library() -> String {
             " x y c",
             &format!("carry{n} x.1 y.1 (adc{h} x.0 y.0 c)"),
         );
+        if n >= 8 {
+            def(
+                &format!("eq{n}"),
+                &format!("{t} → {t} → Bit"),
+                " x y",
+                &format!("inv1 (nz{n} (xor{n} x y))"),
+            );
+        }
         if n < 32 {
             continue;
         }
@@ -110,14 +153,9 @@ pub fn library() -> String {
             " x y",
             &format!("cmp{n} x y off"),
         );
-        def(
-            &format!("eq{n}"),
-            &format!("{t} → {t} → Bit"),
-            " x y",
-            &format!("inv1 (nz{n} (xor{n} x y))"),
-        );
         for (dir, left) in [("shr", false), ("shl", true)] {
             let mut step = 1;
+            let mut barrel = String::from("x");
             while step < n {
                 def(
                     &format!("{dir}{n}_{step}"),
@@ -125,8 +163,32 @@ pub fn library() -> String {
                     " x",
                     &block(n, step, left, 0, n),
                 );
+                let name = format!("take_{dir}{n}_{step}");
+                def(
+                    &name,
+                    &format!("{t} → Bit → {t}"),
+                    " x c",
+                    &format!("mux{n} c ({dir}{n}_{step} x) x"),
+                );
+                let mut bit = String::from("k");
+                let mut index = n / 2;
+                while index > 0 {
+                    bit.push_str(if step.trailing_zeros() & u32::from(index) == 0 {
+                        ".0"
+                    } else {
+                        ".1"
+                    });
+                    index /= 2;
+                }
+                barrel = format!("({name} {barrel} {bit})");
                 step *= 2;
             }
+            def(
+                &format!("v{dir}{n}"),
+                &format!("{t} → {t} → {t}"),
+                " x k",
+                &barrel,
+            );
         }
         def(
             &format!("add{n}"),
@@ -140,6 +202,41 @@ pub fn library() -> String {
             " x y",
             &format!("(adc{n} x (inv{n} y) on).0"),
         );
+        // Restoring division, streaming the high bit first. After consuming
+        // k bits the partial remainder fits in k bits. No carry is lost on
+        // the next shift. A zero divisor is excluded by the C++ safety VC.
+        let pair = format!("{t} × {t}");
+        def(
+            &format!("reduce{n}"),
+            &format!("{t} → {t} → {t} → {pair}"),
+            " y q r",
+            &format!("choose (lt{n} r y) (q, r) (or{n} q (bit{n} on), sub{n} r y)"),
+        );
+        def(
+            &format!("consume{n}_1"),
+            &format!("{t} → ({pair}) → Bit → {pair}"),
+            " y s x",
+            &format!("reduce{n} y (shl{n}_1 s.0) (or{n} (shl{n}_1 s.1) (bit{n} x))"),
+        );
+        let mut size = 2;
+        while size <= n {
+            let prev = size / 2;
+            def(
+                &format!("consume{n}_{size}"),
+                &format!("{t} → ({pair}) → W{size} → {pair}"),
+                " y s x",
+                &format!("consume{n}_{prev} y (consume{n}_{prev} y s x.1) x.0"),
+            );
+            size *= 2;
+        }
+        for (kind, i) in [("udiv", 0), ("urem", 1)] {
+            def(
+                &format!("{kind}{n}"),
+                &format!("{t} → {t} → {t}"),
+                " x y",
+                &format!("(consume{n}_{n} y (zero{n}, zero{n}) x).{i}"),
+            );
+        }
         def(
             &format!("product{n}_1"),
             &format!("{t} → Bit → {t}"),

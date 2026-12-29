@@ -21,11 +21,17 @@ pub struct Rule {
     pub post: bool,
 }
 
-fn ctype(bits: u8) -> &'static str {
-    match bits {
-        32 => "unsigned",
-        64 => "unsigned long long",
-        1 => "bool",
+fn ctype(bits: u8, signed: bool) -> &'static str {
+    match (bits, signed) {
+        (8, true) => "signed char",
+        (8, false) => "unsigned char",
+        (16, true) => "short",
+        (16, false) => "unsigned short",
+        (32, true) => "int",
+        (32, false) => "unsigned",
+        (64, true) => "long long",
+        (64, false) => "unsigned long long",
+        (1, _) => "bool",
         _ => unreachable!(),
     }
 }
@@ -71,12 +77,13 @@ pub fn inline(
     clang: &Clang,
     source: &Function,
     inputs: &[frontend::Input],
+    output_signed: bool,
     rules: &[String],
 ) -> Result<Rule> {
     let paths = inputs.iter().map(|p| p.path.clone()).collect::<Vec<_>>();
     let mut params = Vec::new();
     let mut aliases = Vec::new();
-    let mut arrays = std::collections::BTreeMap::<String, (u8, Vec<String>)>::new();
+    let mut arrays = std::collections::BTreeMap::<String, (&str, Vec<String>)>::new();
     for (i, path) in paths.iter().enumerate() {
         ensure!(!path.starts_with("lox_input_"), "reserved contract alias");
         let alias = format!("lox_input_{i}");
@@ -89,9 +96,10 @@ pub fn inline(
         } else if let Some((array, index)) = path.split_once('[') {
             let def = arrays
                 .entry(array.into())
-                .or_insert((inputs[i].bits, Vec::new()));
+                .or_insert((ctype(inputs[i].bits, inputs[i].signed), Vec::new()));
             ensure!(
-                def.0 == inputs[i].bits && index == format!("{}]", def.1.len()),
+                def.0 == ctype(inputs[i].bits, inputs[i].signed)
+                    && index == format!("{}]", def.1.len()),
                 "inconsistent array binding"
             );
             def.1.push(alias.clone());
@@ -113,7 +121,7 @@ pub fn inline(
         ensure!(array != "result", "reserved array name");
         locals.push_str(&format!(
             "{} {array}[{}] = {{ {} }}; ",
-            ctype(bits),
+            bits,
             values.len(),
             values.join(", ")
         ));
@@ -164,13 +172,13 @@ pub fn inline(
     );
     let sig = params
         .iter()
-        .zip(&source.inputs)
-        .map(|(x, n)| format!("{} {x}", ctype(*n)))
+        .zip(inputs)
+        .map(|(x, n)| format!("{} {x}", ctype(n.bits, n.signed)))
         .collect::<Vec<_>>()
         .join(", ");
-    let ret = ctype(source.body.bits);
+    let ret = ctype(source.body.bits, output_signed);
     let mut cpp = String::from(
-        "using u32 = unsigned; using u64 = unsigned long long; using uint32_t = u32; using uint64_t = u64;\n",
+        "using u32 = unsigned; using u64 = unsigned long long; using uint32_t = u32; using uint64_t = u64; using int32_t = int; using int64_t = long long; using uint16_t = unsigned short; using int16_t = short; using int8_t = signed char; using uint8_t = unsigned char;\n",
     );
     if let Some(x) = &returns {
         cpp.push_str(&format!(
@@ -267,7 +275,7 @@ impl Rule {
         fs::write(
             dir.join("src/Goals.antt"),
             format!(
-                "use lox.Code\nuse lox.Spec\nuse lox.Word\nfrom lox.Word use W32, W64, Bit\n\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → Word.Same ({actual}) ({expected})\n"
+                "use lox.Code\nuse lox.Spec\nuse lox.Word\nfrom lox.Word use W8, W16, W32, W64, Bit\n\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → Word.Same ({actual}) ({expected})\n"
             ),
         )?;
         Ok(())

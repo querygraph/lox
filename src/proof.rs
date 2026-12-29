@@ -23,7 +23,7 @@ pub fn project(dir: &Path, fs: &[Function], spec: Option<&str>, proof: Option<&s
     let mut library = word::library();
     // Numerals are abbreviations for the same explicit little-endian bit
     // trees as in Code. No arithmetic or literal oracle enters the kernel.
-    for name in Regex::new(r"\blit(?:32|64)_[a-fA-F0-9]+\b")?
+    for name in Regex::new(r"\blit(?:8|16|32|64)_[a-fA-F0-9]+\b")?
         .find_iter(spec.unwrap_or(""))
         .map(|m| m.as_str())
         .collect::<BTreeSet<_>>()

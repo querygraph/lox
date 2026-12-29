@@ -86,9 +86,37 @@ impl Circuit {
                     }
                     "add" => self.sum(a, b(), false),
                     "sub" => self.sum(a, b(), true),
-                    "wide" | "low" => {
+                    "msb" => vec![a[a.len() - 1]],
+                    "sx" => {
+                        let mut v = a.clone();
+                        v.resize(width, a[a.len() - 1]);
+                        v
+                    }
+                    "wide" | "low" | "zx" => {
                         let mut v = a.clone();
                         v.resize(width, OFF);
+                        v
+                    }
+                    "vshl" | "vshr" => {
+                        let mut v = a.clone();
+                        let mut k = 1;
+                        for &bit in b() {
+                            if k >= width {
+                                break;
+                            }
+                            let prev = v.clone();
+                            for i in 0..width {
+                                let shifted = if op.starts_with("vshl") {
+                                    if i < k { OFF } else { prev[i - k] }
+                                } else if i + k >= width {
+                                    OFF
+                                } else {
+                                    prev[i + k]
+                                };
+                                v[i] = self.sel(bit, prev[i], shifted);
+                            }
+                            k *= 2;
+                        }
                         v
                     }
                     "join" => [a.clone(), b().clone()].concat(),

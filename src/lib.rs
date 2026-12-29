@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod evaluate;
+pub mod integer;
 pub mod ir;
 pub mod ops;
 pub mod reverse;

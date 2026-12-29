@@ -17,10 +17,27 @@ use lox::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
+fn decimal(value: u64, bits: u8, signed: bool) -> String {
+    if signed && (value >> (bits - 1)) != 0 {
+        return (i128::from(value) - (1i128 << bits)).to_string();
+    }
+    value.to_string()
+}
+
+fn arguments(inputs: &[frontend::Input], xs: &[u64]) -> String {
+    inputs
+        .iter()
+        .zip(xs)
+        .map(|(i, v)| format!("{} = {}", i.path, decimal(*v, i.bits, i.signed)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 struct Target {
     code: Function,
     params: Vec<String>,
     inputs: Vec<frontend::Input>,
+    output_signed: bool,
     checks: Vec<frontend::Obligation>,
     domain: Vec<String>,
     exit: Option<Expr>,
@@ -59,6 +76,7 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                 Ok(Target {
                     code: t.code,
                     inputs: t.inputs,
+                    output_signed: t.output_signed,
                     checks: t.obligations,
                     domain: t.domain,
                     exit: t.exit,
@@ -97,7 +115,13 @@ impl Assessment<'_> {
                 authored.is_none(),
                 "cannot combine an authored proof with inline rules"
             );
-            rules::inline(self.clang, f, &target.inputs, &promise)?
+            rules::inline(
+                self.clang,
+                f,
+                &target.inputs,
+                target.output_signed,
+                &promise,
+            )?
         } else {
             ensure!(
                 target.checks.is_empty(),
@@ -131,7 +155,7 @@ impl Assessment<'_> {
                 actual: f.body.clone(),
             }
         };
-        let contract = json!({"rules":promise,"signature":item.signature,"parameters":target.params,"domain":target.domain,"inputs":f.inputs,"output":f.body.bits,"spec":rule.spec});
+        let contract = json!({"rules":promise,"signature":item.signature,"parameters":target.params,"domain":target.domain,"inputs":f.inputs,"types":target.inputs,"output":f.body.bits,"output_signed":target.output_signed,"spec":rule.spec});
         let rule_hash = digest(serde_json::to_vec(&contract)?);
         let mut report = result(item, "open", "AnTT has not proved the rule");
         report["rule"] =
@@ -223,13 +247,7 @@ impl Assessment<'_> {
             }
             for o in checks {
                 if evaluate::run(&o.condition, &xs).context("undefined example condition")? == 0 {
-                    let arguments = target
-                        .params
-                        .iter()
-                        .zip(&xs)
-                        .map(|(n, v)| format!("{n} = {v}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    let arguments = arguments(&target.inputs, &xs);
                     if induction {
                         report["message"] = json!(format!(
                             "Loop obligation failed for {arguments}. {}",
@@ -264,19 +282,17 @@ impl Assessment<'_> {
             let actual = evaluate::run(&f.body, &xs)
                 .context("counterexample escaped the supported fragment")?;
             report["verdict"] = json!("refuted");
-            let args = target
-                .params
-                .iter()
-                .zip(xs.iter())
-                .map(|(k, x)| format!("{k} = {x}"))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let args = arguments(&target.inputs, &xs);
             report["message"] = if rule.post {
                 json!(format!(
                     "Failed for {args}. Result {actual} violates the rule"
                 ))
             } else {
-                json!(format!("Failed for {args}. Got {a}, expected {b}"))
+                json!(format!(
+                    "Failed for {args}. Got {}, expected {}",
+                    decimal(a, f.body.bits, target.output_signed),
+                    decimal(b, f.body.bits, target.output_signed)
+                ))
             };
             report["example"] = json!({"inputs":xs,"result":actual,"observed":a,"expected":b});
             return Ok(report);

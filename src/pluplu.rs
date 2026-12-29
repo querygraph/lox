@@ -7,9 +7,10 @@ pub fn export(file: &str, id: &str) -> Option<&'static str> {
     TARGETS.iter().find_map(|&(unit, cpp, public)| {
         let expected = match public {
             "under" | "two" | "tier_used" | "step_budget" => "fast.h",
-            "vec_size" | "vec_empty" => "base.h",
-            "list_op" => "prelude.h",
-            "node_tag" | "node_lbr" | "node_sup" | "if_flag" | "row_at" => "store.h",
+            "vec_size" | "vec_empty" | "mix64" | "hash2" | "hash3" => "base.h",
+            "list_op" | "list_arity" => "prelude.h",
+            "node_tag" | "node_lbr" | "node_sup" | "if_flag" | "row_at" | "row_number"
+            | "name_kind" | "name_len" => "store.h",
             _ => unit,
         };
         (file == expected && cpp == id).then_some(public)
@@ -55,4 +56,18 @@ pub const TARGETS: &[(&str, &str, &str)] = &[
     ("fast_tc.cpp", "Vec::empty", "vec_empty"),
     ("fast_tc.cpp", "Prelude::list_op", "list_op"),
     ("check.cpp", "run_of", "run_of"),
+    ("fast_tc.cpp", "name_kind", "name_kind"),
+    ("fast_tc.cpp", "name_len", "name_len"),
+    ("fast_tc.cpp", "row_number", "row_number"),
+    ("fast_tc.cpp", "Prelude::list_arity", "list_arity"),
+    ("reader.cpp", "newest", "newest"),
+    ("reader.cpp", "eight_digits", "eight_digits"),
+    ("reader.cpp", "Reader::most_lets", "most_lets"),
+    ("reader.cpp", "Reader::most_crefs", "most_crefs"),
+    ("fast_eval.cpp", "wide_place", "wide_place"),
+    ("fast_eval.cpp", "hstep", "hstep"),
+    ("fast_eval.cpp", "hfin", "hfin"),
+    ("fast_tc.cpp", "mix64", "mix64"),
+    ("fast_tc.cpp", "hash2", "hash2"),
+    ("fast_tc.cpp", "hash3", "hash3"),
 ];

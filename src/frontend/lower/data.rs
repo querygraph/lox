@@ -80,6 +80,7 @@ pub(super) fn parameter(p: Entity, params: &mut Vec<Input>) -> Result<Data> {
                 params.push(Input {
                     path: format!("{path}[{i}]"),
                     bits,
+                    signed: t.get_element_type().is_some_and(signed),
                 });
             }
             Ok(Data::Array(xs))
@@ -87,7 +88,11 @@ pub(super) fn parameter(p: Entity, params: &mut Vec<Input>) -> Result<Data> {
         _ => {
             let bits = width(t)?;
             let x = Expr::arg(bits, params.len());
-            params.push(Input { path, bits });
+            params.push(Input {
+                path,
+                bits,
+                signed: signed(t),
+            });
             Ok(Data::Scalar(x))
         }
     }
@@ -200,7 +205,11 @@ impl<'a> Lower<'a, '_> {
             "field type changed"
         );
         match record {
-            Record::Entry(prefix) => self.inputs.read(format!("{prefix}{name}"), bits),
+            Record::Entry(prefix) => self.inputs.read(
+                format!("{prefix}{name}"),
+                bits,
+                field.get_type().is_some_and(signed),
+            ),
             Record::Local(fields) => fields
                 .into_iter()
                 .find(|(k, _)| k == &name)
@@ -218,6 +227,9 @@ impl<'a> Lower<'a, '_> {
     }
 
     pub(super) fn index(&self, mut i: Expr, n: usize) -> Result<Expr> {
+        if i.bits < 32 {
+            i = cast(32, false, i);
+        }
         ensure!(
             word(i.bits) && (1..=CAP).contains(&n),
             "invalid index or array extent"
@@ -269,7 +281,11 @@ impl<'a> Lower<'a, '_> {
             let mut xs = Vec::new();
             for elem in init.get_children() {
                 ensure!(elem.is_expression(), "unsupported array initializer");
-                xs.push(convert(bits, self.expression(elem, args)?));
+                xs.push(cast(
+                    bits,
+                    elem.get_type().is_some_and(signed),
+                    self.expression(elem, args)?,
+                ));
             }
             ensure!(xs.len() <= n, "too many elements");
             xs.resize(n, Expr::lit(bits, 0));
@@ -302,10 +318,10 @@ impl<'a> Lower<'a, '_> {
         );
         let fields = t.get_fields().context("missing fields")?;
         let mut out = vec![];
-        let mut add = |field: Entity<'a>, value: Expr| -> Result<()> {
+        let mut add = |field: Entity<'a>, value: Expr, sign: bool| -> Result<()> {
             let name = field_name(field)?;
             let bits = width(field.get_type().context("unknown field type")?)?;
-            out.push((name, convert(bits, value)));
+            out.push((name, cast(bits, sign, value)));
             Ok(())
         };
         match init.get_kind() {
@@ -316,7 +332,11 @@ impl<'a> Lower<'a, '_> {
                     "aggregate requires every field explicitly"
                 );
                 for (field, x) in fields.into_iter().zip(members) {
-                    add(field, self.expression(x, args)?)?;
+                    add(
+                        field,
+                        self.expression(x, args)?,
+                        x.get_type().is_some_and(signed),
+                    )?;
                 }
             }
             K::CallExpr => {
@@ -362,7 +382,11 @@ impl<'a> Lower<'a, '_> {
                         pair[0].get_reference() == Some(field),
                         "initialize each field in declaration order"
                     );
-                    add(field, self.expression(pair[1], &bound)?)?;
+                    add(
+                        field,
+                        self.expression(pair[1], &bound)?,
+                        pair[1].get_type().is_some_and(signed),
+                    )?;
                 }
             }
             _ => bail!("unsupported record initialization"),

@@ -240,3 +240,66 @@ unsigned tally(unsigned n) {
     );
     assess(&src.replace("++count;", "break;"), "tally", "unknown");
 }
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn arithmetic_checks_promotions_overflow_and_undefined_division() {
+    let narrow = "//@ ensures result >= -128 && result < 128\nint f(signed char x){return x;}";
+    assess(narrow, "f", "proved");
+    let good = "//@ requires x < 2147483647\n//@ returns x + 1\nint f(int x){++x;return x;}";
+    assess(good, "f", "proved");
+    let overflow = assess(
+        &good.replace("x < 2147483647", "x <= 2147483647"),
+        "f",
+        "refuted",
+    );
+    assert_eq!(overflow["example"]["inputs"], json!([2147483647]));
+    let divide = "//@ requires d != 0 && !(x == (-2147483647-1) && d == -1)\n//@ returns x / d\nint f(int x,int d){return x/d;}";
+    assess(divide, "f", "proved");
+    let min = assess(
+        &divide.replace(" && !(x == (-2147483647-1) && d == -1)", ""),
+        "f",
+        "refuted",
+    );
+    assert!(
+        min["message"]
+            .as_str()
+            .unwrap()
+            .contains("x = -2147483648, d = -1"),
+        "{min}"
+    );
+    let bad = "//@ returns x * 2\nint f(int x){return x * 2;}";
+    assert!(
+        assess(bad, "f", "refuted")["message"]
+            .as_str()
+            .unwrap()
+            .contains("multiplication")
+    );
+    let bad = "//@ returns -x\nlong long f(long long x){return -x;}";
+    assert_eq!(
+        assess(bad, "f", "refuted")["example"]["inputs"],
+        json!([1u64 << 63])
+    );
+    let rem = "//@ requires d != 0u\n//@ returns x % d\nunsigned f(unsigned x, unsigned d){return x % d;}";
+    assess(rem, "f", "proved");
+    let zero = assess(&rem.replace("//@ requires d != 0u\n", ""), "f", "refuted");
+    assert_eq!(zero["example"]["inputs"][1], 0);
+}
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn variable_shifts_include_negative_counts_and_signed_fill() {
+    let good =
+        "//@ requires k >= 0 && k < 32\n//@ returns x >> k\nint f(int x, int k){return x >> k;}";
+    assess(good, "f", "proved");
+    let upper = assess(&good.replace("k < 32", "k <= 32"), "f", "refuted");
+    assert_eq!(upper["example"]["inputs"][1], 32);
+    let negative = assess(&good.replace("k >= 0 && ", ""), "f", "refuted");
+    assert!(negative["example"]["inputs"][1].as_u64().unwrap() >= 1 << 31);
+    let broken = assess(
+        &good.replace("return x >> k", "return unsigned(x) >> k"),
+        "f",
+        "refuted",
+    );
+    assert_ne!(broken["example"]["result"], broken["example"]["expected"]);
+}

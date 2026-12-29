@@ -27,7 +27,7 @@ lox verify ../pluplu build/checked
 A directory selects the bundled [specification](pluplu/Spec.antt) and
 [proofs](pluplu/Proof.antt). Lox reads the source list from PluPlu's Makefile,
 compiles each unit with `-std=c++23 -O3`, and compares the linked program
-with a direct FTLC build. The [22 selected definitions](src/pluplu.rs)
+with a direct FTLC build. The [36 selected definitions](src/pluplu.rs)
 include the following examples.
 
 | Selected definition | Equality checked for all input words |
@@ -43,6 +43,13 @@ include the following examples.
 | `Vec::size`, `Vec::empty` | Read the length and test whether it is zero |
 | `Prelude::list_op` | Match a registered list operation and exclude the sentinel |
 | `run_of` | Pack both endpoints of a run into one word |
+| `name_kind`, `name_len` | Split the top two bits from the length |
+| `row_number`, `wide_place` | Divide an offset by three and place its group and lane |
+| `Prelude::list_arity` | Classify operations by their number of arguments |
+| `newest` | Select the later ID in signed order |
+| `eight_digits` | Evaluate the packed-byte formula. The native test compares valid digits with decimal arithmetic |
+| `Reader::most_lets`, `Reader::most_crefs` | Compute file-size budgets with integer division |
+| `mix64`, `hash2`, `hash3`, `hstep`, `hfin` | Match the word recurrences used for table lookups |
 
 The reference implementation is named `ref_pair_key` in AnTT. The
 claims cover selected helpers. The remaining functions, concurrent access,
@@ -189,19 +196,26 @@ obligation here can describe an unreachable state, so it is reported as
 an open proof with a state witness. This mode requires scalar declarations
 before the loop, a single back edge and a final return expression.
 
-Values are Booleans and unsigned 32- or 64-bit words. The reader supports
-typed conversions, bitwise operations, in-range constant shifts, comparisons,
-logical operations, conditional expressions and wrapping addition, subtraction
-and multiplication. Division and remainder require a constant power of two.
-Lox declines ambiguous overloads, signed arithmetic, variable shifts, pointers,
-writes through references, indirect calls and recursion.
+Scalar values are Booleans and signed or unsigned 8-, 16-, 32- and 64-bit
+integers. Lox reads the promotions and conversions from Clang. The word
+library models narrowing, sign extension, comparisons, bitwise operations,
+variable shifts, addition, subtraction, multiplication, quotient and remainder.
+For C++23 the count of a [shift](https://eel.is/c++draft/expr.shift) must be
+in range. A signed right shift rounds down. Signed arithmetic must fit and
+[division and remainder](https://eel.is/c++draft/expr.mul) require a nonzero
+divisor and a representable quotient. For example, an unguarded signed
+increment fails at the maximum input. Unsigned addition wraps.
+
+Lox declines ambiguous overloads, writes through references, indirect
+calls and recursion. A proof can stay open when the decision diagram
+exceeds its budget. A successful sample run never closes a claim.
 
 In a project build, `definitions.json` lists each definition and its first
 translation error in `word_error`. A null error means the reader can model
 the body. Check `report.json` for the selected claims and kernel results.
 
 The executable AnTT subset uses single-clause `abbrev pub` definitions with
-`Bit`, `W32` and `W64` interfaces, positional arguments, prefix operations from
+`Bit`, `W8`, `W16`, `W32` and `W64` interfaces, positional arguments, prefix operations from
 `lox.Word`, pairs, projections and earlier definitions. Products put the low
 half first. See `lox model` for executable syntax. The companion proof is
 ordinary AnTT and is never compiled into the native unit.

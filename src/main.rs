@@ -266,7 +266,7 @@ fn build(opt: &Options, dir: &Path, snapshot: Option<&claims::Snapshot>) -> Resu
         let bindings = models
             .iter()
             .zip(&targets)
-            .map(|(t, id)| json!({"symbol":id, "inputs":t.inputs, "domain":t.domain}))
+            .map(|(t, id)| json!({"symbol":id, "inputs":t.inputs, "domain":t.domain,"output_signed":t.output_signed}))
             .collect::<Vec<_>>();
         let functions = models
             .into_iter()
