@@ -55,6 +55,7 @@ mod data;
 mod execute;
 mod induction;
 mod sequence;
+mod state;
 use data::{Data, Record};
 pub use sequence::StandardParam;
 pub use sequence::instance;
@@ -79,6 +80,8 @@ pub struct Translation {
     pub exit: Option<Expr>,
     pub output_signed: bool,
     pub output_void: bool,
+    /// Entry input slot and final value for every written receiver field.
+    pub updates: Vec<(usize, Expr)>,
     pub standard: Vec<StandardParam>,
     pub instances: Vec<String>,
 }
@@ -110,6 +113,10 @@ impl Translation {
             !self.output_void && self.exit.is_none(),
             "a verification condition is not an executable model"
         );
+        ensure!(
+            self.updates.is_empty(),
+            "receiver writes require a state assessment"
+        );
         if let Some(o) = self.obligations.first() {
             bail!("requires a safety proof ({}), use assess", o.description);
         }
@@ -120,6 +127,7 @@ impl Translation {
 struct ContextInputs {
     params: Vec<Input>,
     projections: RefCell<Vec<Input>>,
+    returns: RefCell<state::Returns>,
     checks: RefCell<Vec<Obligation>>,
     plan: Option<induction::Plan>,
     head: RefCell<Option<Vec<Expr>>>,
@@ -269,7 +277,12 @@ impl<'a> Lower<'a, '_> {
                 }
                 if r.get_kind() == K::VarDecl
                     && t.get_canonical_type().is_const_qualified()
-                    && r.get_semantic_parent() == Some(r.get_translation_unit().get_entity())
+                    && r.get_semantic_parent().is_some_and(|p| {
+                        p == r.get_translation_unit().get_entity()
+                            || p.get_kind() == K::Namespace
+                            || matches!(p.get_kind(), K::StructDecl | K::ClassDecl)
+                                && r.get_storage_class() == Some(clang::StorageClass::Static)
+                    })
                 {
                     let init: Vec<_> = r
                         .get_children()
@@ -277,24 +290,50 @@ impl<'a> Lower<'a, '_> {
                         .filter(|e| e.get_kind() != K::TypeRef)
                         .collect();
                     if let [value] = init.as_slice() {
-                        // Only implicit promotions of a literal. Never follow
-                        // references through arbitrary global initializers.
-                        let mut leaf = *value;
-                        while leaf.get_kind() == K::UnexposedExpr {
-                            let [child] = leaf.get_children()[..] else {
-                                bail!("expected literal initializer");
-                            };
-                            leaf = child;
+                        // Only literal arithmetic, checked against Clang's value
+                        // at the use site. Never follow globals transitively or
+                        // turn a dynamic initializer into a pure input.
+                        let mut pending = vec![*value];
+                        while let Some(x) = pending.pop() {
+                            ensure!(
+                                matches!(
+                                    x.get_kind(),
+                                    K::IntegerLiteral
+                                        | K::BoolLiteralExpr
+                                        | K::CharacterLiteral
+                                        | K::ParenExpr
+                                        | K::TypeRef
+                                        | K::UnexposedExpr
+                                        | K::CStyleCastExpr
+                                        | K::StaticCastExpr
+                                        | K::FunctionalCastExpr
+                                        | K::BinaryOperator
+                                        | K::UnaryOperator
+                                        | K::ConditionalOperator
+                                ),
+                                "expected constant arithmetic over literals"
+                            );
+                            pending.extend(x.get_children());
                         }
-                        ensure!(
-                            matches!(leaf.get_kind(), K::IntegerLiteral | K::BoolLiteralExpr),
-                            "expected literal initializer"
-                        );
-                        return Ok(cast(
+                        let guard_count = self.inputs.checks.borrow().len();
+                        let expr = cast(
                             n,
                             value.get_type().is_some_and(signed),
                             self.expression(*value, &Bindings::default())?,
-                        ));
+                        );
+                        let literal = match node.evaluate() {
+                            Some(Value::UnsignedInteger(k)) => k,
+                            Some(Value::SignedInteger(k)) => k as u64,
+                            _ => bail!("constant initializer was not evaluated"),
+                        };
+                        let value = Expr::lit(n, literal);
+                        ensure!(
+                            guard_count == self.inputs.checks.borrow().len()
+                                && lox::evaluate::run(&expr, &[])
+                                    == lox::evaluate::run(&value, &[]),
+                            "constant initializer failed its independent check"
+                        );
+                        return Ok(value);
                     }
                 }
                 bail!("unsupported reference {}", r.get_name().unwrap_or_default())
@@ -461,14 +500,14 @@ impl<'a> Lower<'a, '_> {
                 "union or unnamed class"
             );
             ensure!(
-                f.is_const_method()
+                (f.is_const_method() || self.stack.len() == 1)
                     && !f.is_virtual_method()
                     && !f
                         .get_type()
                         .context("missing method type")?
                         .get_display_name()
                         .contains("volatile"),
-                "expected a non-virtual, non-volatile const method"
+                "expected a non-virtual, non-volatile method and const helpers"
             );
         }
         let args = f.get_arguments().context("missing arguments")?;
@@ -511,11 +550,14 @@ pub fn for_rules(
     translate(
         f,
         induction::plan(clang, f, rules)?,
-        inventory || rules.iter().any(|r| r == "safe"),
+        inventory
+            || rules
+                .iter()
+                .any(|r| r == "safe" || state::writable(f) && r.starts_with("ensures ")),
     )
 }
 
-fn translate(f: Entity, plan: Option<induction::Plan>, safety: bool) -> Result<Translation> {
+fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Result<Translation> {
     ensure!(
         matches!(f.get_kind(), K::FunctionDecl | K::Method),
         "expected a function or method"
@@ -523,13 +565,19 @@ fn translate(f: Entity, plan: Option<induction::Plan>, safety: bool) -> Result<T
     let result = f.get_result_type().context("missing result type")?;
     let output_void = result.get_canonical_type().get_kind() == TypeKind::Void;
     ensure!(
-        !output_void || safety,
-        "void functions require a safety-only assessment"
+        !output_void || allow_void,
+        "void functions require safety or a receiver postcondition"
     );
     let mut params = Vec::new();
     let mut actuals = Vec::new();
     let mut domain = Vec::new();
-    if f.get_kind() == K::Method && !f.is_static_method() {
+    if state::writable(f) {
+        state::check_formals(f)?;
+        domain.push(
+            "this denotes a live object with initialized fields and exclusive access for the call"
+                .into(),
+        );
+    } else if state::is_instance(f) {
         domain.push(
             "this denotes a live object with initialized fields and stable contents".to_string(),
         );
@@ -561,6 +609,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, safety: bool) -> Result<T
     let ctx = ContextInputs {
         params,
         projections: RefCell::new(vec![]),
+        returns: RefCell::new(state::Returns::default()),
         checks: RefCell::new(vec![]),
         plan,
         head: RefCell::new(None),
@@ -573,7 +622,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, safety: bool) -> Result<T
         budget: &Cell::new(16384),
         inputs: &ctx,
         path: Expr::lit(1, 1),
-        object: Some(Record::Entry("this->".into())),
+        object: Some(Record::Entry("this->".into(), state::Fields::new())),
     }
     .lower(f, actuals)?;
 
@@ -583,6 +632,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, safety: bool) -> Result<T
     let mut obligations = ctx.checks.into_inner();
     let mut exit = ctx.exit.into_inner();
     ensure!(exit.is_some() == ctx.plan.is_some(), "loop was not visited");
+    let mut updates = vec![];
     let fields = ctx.projections.into_inner();
     if !fields.is_empty() {
         let mut sorted = fields.clone();
@@ -605,6 +655,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, safety: bool) -> Result<T
             o.condition = o.condition.substitute(&renaming);
         }
         inputs.extend(sorted);
+        updates = ctx.returns.into_inner().finalize(&inputs, &renaming)?;
     }
     let (file, line, _) = f
         .get_location()
@@ -630,6 +681,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, safety: bool) -> Result<T
         exit,
         output_signed: signed(result),
         output_void,
+        updates,
         standard,
         instances: ctx.instances.into_inner().into_iter().collect(),
     })

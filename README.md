@@ -161,12 +161,12 @@ file inventory.
   missing tools, timeouts and stale evidence.
 
 The C++ reader accepts free functions, static methods and nonvirtual
-`const` methods. A method can read scalar fields of a live, initialized
+instance methods. A method can read scalar fields of a live, initialized
 receiver and call other read-only methods on that receiver. In the model
 ordinary arguments come first. Read fields follow in lexical path order.
 `units[].bindings` records the names and bit widths. For example,
-`Tier::used` takes `this->first` and `this->n` in that order. An inline
-rule can name these fields with or without `this->`. Bit-fields, mutable
+`Tier::used` takes `this->first` and `this->n` in that order. In a
+read-only rule, the `this->` prefix is optional. Bit-fields, mutable
 members, unions and volatile reads are rejected. The model assumes the
 receiver is valid throughout the call.
 
@@ -193,6 +193,41 @@ and asks both AnTT kernels to reduce that same obligation at those inputs to
 false. The report records this under `witness_evidence`, separately from
 `evidence` for a successful universal proof. If replay fails the result is
 inconclusive.
+
+### Receiver postconditions
+
+A method can update its own scalar fields and call a supported `const`
+getter. Use `this->field` explicitly. In a precondition this means the
+entry value. In an `ensures` clause it means the final value. Use
+`old(this->field)` there to refer to the entry value.
+
+```cpp
+struct Counter {
+    unsigned n;
+    //@ ensures this->n == old(this->n) + 1u
+    //@ ensures result == this->n
+    unsigned tick() { ++n; return n; }
+};
+```
+
+The [counter examples](tests/cpp/state.cpp) include early returns, a
+parameter that shadows a field, and `void` methods. Each path keeps the
+entry value of fields it leaves untouched. The report lists written
+fields under `rule.contract.writes`. A failed postcondition includes the
+final field values in `example.after`. The generated AnTT theorem checks
+the rule applied to those projections and, if present, the return value.
+
+The caller provides exclusive access to a live initialized receiver.
+Non-const methods take scalar parameters by value. Fields used in a
+contract must occur in the body. Nested calls that mutate the receiver
+are unsupported. `lox model` refuses receiver writes. Use `lox assess`
+with an inline postcondition or a safety-only claim.
+
+The bridge tests insert contract comments into scratch copies of PluPlu's
+headers and prove `Vec::clear`, `ProbeBudget::begin`, `ProbeBudget::ended`
+and `ProbeBudget::ran_out`. Changing the last method's doubling condition
+from `< MOST` to `<= MOST` refutes the rule at exactly 2²⁴. The
+[native client](tests/cpp/probe.cpp) exercises the same four methods.
 
 ### Safety claims
 
@@ -363,6 +398,7 @@ Run `lox coverage ../pluplu` for the active FTLC translation units or
 | `word` | A word body with no pending safety conditions |
 | `conditional` | A translation requiring additional conditions, such as bounds, induction or ordering |
 | `safety` | A supported `void` body suitable for a safety claim |
+| `state` | A receiver update with the written fields listed under `writes` |
 | `unsupported` | A reason the translation stopped |
 
 The project inventory groups repeated header definitions by source location,
@@ -371,8 +407,8 @@ takes inline loop and concurrency annotations into account. Coverage measures
 translation, independent of whether a contract is present or provable.
 
 On the Apple silicon FTLC build of PluPlu `97618d1`, 20 units contained
-1,307 definitions. The inventory found 39 word bodies, six conditional
-ones, three for safety only and 1,259 outside the fragment. Three of the
+1,307 definitions. The inventory found 42 word bodies, six conditional
+ones, three for safety only, four state transitions and 1,252 outside the fragment. Three of the
 word bodies are platform-dependent branches. The portable project profile
 selects 36. These counts can change with the compiler target and checkout.
 

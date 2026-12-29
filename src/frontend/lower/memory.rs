@@ -25,6 +25,7 @@ pub(super) struct Bindings<'a> {
     generations: Vec<usize>,
     serial: usize,
     heap: Vec<Allocation>,
+    pub(super) fields: state::Fields,
 }
 
 impl<'a> Deref for Bindings<'a> {
@@ -253,6 +254,12 @@ impl<'a> Lower<'a, '_> {
     }
 
     pub(super) fn finish(&self, frame: &mut Bindings<'a>) {
+        if self.stack.len() == 1 {
+            self.inputs
+                .returns
+                .borrow_mut()
+                .record(&self.path, std::mem::take(&mut frame.fields));
+        }
         self.leave(frame, 0);
         for (i, block) in frame.heap.iter().enumerate() {
             let freed = Expr::app(1, "inv1", vec![block.live.clone()]);

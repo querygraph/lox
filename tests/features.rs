@@ -867,7 +867,7 @@ unsigned indirect(unsigned *p) { return *p; }
     assert_eq!(data["proof"], false);
     assert_eq!(
         data["counts"],
-        json!({"word":1,"conditional":1,"safety":1,"unsupported":1})
+        json!({"word":1,"conditional":1,"safety":1,"state":0,"unsupported":1})
     );
     assert!(
         data["rows"][1]["obligations"][0]
@@ -1024,4 +1024,97 @@ fn updates_apply_to_local_members_and_live_sequence_elements() {
             .contains("only local"),
         "{unsupported}"
     );
+}
+
+#[test]
+#[ignore = "requires native FTLC and AnTT"]
+fn receiver_postconditions_join_each_return_and_keep_the_entry_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = include_str!("cpp/state.cpp");
+    let group = group(
+        tmp.path(),
+        source,
+        &[
+            "Counter::assign",
+            "Counter::clear",
+            "Counter::advance",
+            "Counter::tick",
+        ],
+    );
+    native(tmp.path());
+    let row = group["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "Counter::advance")
+        .unwrap();
+    assert_eq!(row["scope"], "state_and_safety");
+    assert_eq!(
+        row["rule"]["contract"]["writes"],
+        json!(["this->n", "this->seen"])
+    );
+    let project = tmp
+        .path()
+        .join("check")
+        .join(row["project"].as_str().unwrap());
+    let terms = fs::read_to_string(project.join("src/Code.antt")).unwrap();
+    assert!(terms.contains("updated_1") && terms.contains("updated_2"));
+    run(
+        tmp.path(),
+        &["model", "case.cpp", "--only", "Counter::advance"],
+        2,
+    );
+    let bad = assess(
+        &source.replace(
+            "n = 0u;\n            return n;",
+            "seen = 0u; n = 0u;\n            return n;",
+        ),
+        "Counter::advance",
+        "refuted",
+    );
+    assert_eq!(bad["example"]["inputs"][0], 1);
+    assert_ne!(bad["example"]["inputs"][2], 0);
+    assert_eq!(
+        bad["example"]["after"],
+        json!({"this->n":0, "this->seen":0})
+    );
+    let bad = assess(
+        &source.replace("clear() { n = 0u; }", "clear() { n = 1u; }"),
+        "Counter::clear",
+        "refuted",
+    );
+    assert!(bad["example"]["result"].is_null());
+    assert_eq!(bad["example"]["after"]["this->n"], 1);
+    let bad = assess(
+        &source.replace("this->n += 1u;", "this->n += 2u;"),
+        "Counter::tick",
+        "refuted",
+    );
+    let n = bad["example"]["inputs"][0].as_u64().unwrap();
+    assert!(n < 100);
+    assert_eq!(bad["example"]["after"]["this->n"], n + 2);
+    for (from, to, reason) in [
+        (
+            "assign(unsigned n)",
+            "assign(const unsigned& n)",
+            "passed by value",
+        ),
+        ("this->n == n", "this->other == n", "unavailable field"),
+        (
+            "this->n == n",
+            "lox_final_1 == n",
+            "reserved contract alias",
+        ),
+        (
+            "ensures this->n == n",
+            "requires old(this->n) == n\n    //@ ensures this->n == n",
+            "only valid in a postcondition",
+        ),
+    ] {
+        let unknown = assess(&source.replace(from, to), "Counter::assign", "unknown");
+        assert!(
+            unknown["message"].as_str().unwrap().contains(reason),
+            "{unknown}"
+        );
+    }
 }

@@ -8,7 +8,7 @@ pub(super) const CAP: usize = 64;
 
 #[derive(Clone)]
 pub(super) enum Record {
-    Entry(String),
+    Entry(String, state::Fields),
     Local(Vec<(String, Expr)>),
 }
 
@@ -70,7 +70,10 @@ pub(super) fn parameter(p: Entity, params: &mut Vec<Input>) -> Result<Data> {
                 matches!(def.get_kind(), K::ClassDecl | K::StructDecl),
                 "expected class or struct"
             );
-            Ok(Data::Object(Record::Entry(format!("{path}."))))
+            Ok(Data::Object(Record::Entry(
+                format!("{path}."),
+                state::Fields::new(),
+            )))
         }
         TypeKind::ConstantArray => {
             ensure!(
@@ -173,7 +176,11 @@ impl<'a> Lower<'a, '_> {
                     && member.get_semantic_parent() == current.get_semantic_parent(),
                 "member of a different object or base class"
             );
-            return self.object.clone().context("missing object");
+            let mut record = self.object.clone().context("missing object")?;
+            if let Record::Entry(_, fields) = &mut record {
+                fields.extend(args.fields.clone());
+            }
+            return Ok(record);
         }
         let [base] = bases else {
             bail!("unsupported object expression")
@@ -207,11 +214,21 @@ impl<'a> Lower<'a, '_> {
         node: Entity<'a>,
         args: &'b mut Bindings<'a>,
     ) -> Result<&'b mut Expr> {
-        let [base] = node.get_children()[..] else {
-            bail!("only local record writes")
-        };
+        let bases = node.get_children();
         let field = node.get_reference().context("unresolved field")?;
         let name = field_name(field)?;
+        if bases.is_empty() || matches!(&bases[..], [x] if x.get_kind() == K::ThisExpr) {
+            ensure!(
+                self.stack.len() == 1 && state::writable(self.stack[0]),
+                "receiver write outside the assessed method"
+            );
+            let bits = width(field.get_type().context("missing field type")?)?;
+            let initial = self.read_field(field, &bases, args, bits)?;
+            return Ok(args.fields.entry(name).or_insert(initial));
+        }
+        let [base] = bases[..] else {
+            bail!("expected a local record or this")
+        };
         Self::check_owner(field, base)?;
         let slot = args.slot(base)?;
         let (decl, record) = &mut args[slot];
@@ -240,11 +257,17 @@ impl<'a> Lower<'a, '_> {
             "field type changed"
         );
         match record {
-            Record::Entry(prefix) => self.inputs.read(
-                format!("{prefix}{name}"),
-                bits,
-                field.get_type().is_some_and(signed),
-            ),
+            Record::Entry(prefix, mut fields) => {
+                if let Some(x) = fields.remove(&name) {
+                    ensure!(x.bits == bits, "inconsistent stored field type");
+                    return Ok(x);
+                }
+                self.inputs.read(
+                    format!("{prefix}{name}"),
+                    bits,
+                    field.get_type().is_some_and(signed),
+                )
+            }
             Record::Local(fields) => fields
                 .into_iter()
                 .find(|(k, _)| k == &name)

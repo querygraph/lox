@@ -17,6 +17,7 @@ enum Model {
     Word,
     Conditional,
     Safety,
+    State,
     Unsupported,
 }
 
@@ -26,6 +27,8 @@ pub struct Analysis {
     pub word_error: Option<String>,
     obligations: BTreeSet<String>,
     assumptions: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    writes: Vec<String>,
 }
 
 impl Analysis {
@@ -37,11 +40,19 @@ impl Analysis {
                     word_error: Some(format!("{e:#}")),
                     obligations: BTreeSet::new(),
                     assumptions: vec![],
+                    writes: vec![],
                 };
             }
             Ok(t) => t,
         };
-        let model = if t.output_void {
+        let writes = t
+            .updates
+            .iter()
+            .map(|(i, _)| t.inputs[*i].path.clone())
+            .collect::<Vec<_>>();
+        let model = if !writes.is_empty() {
+            Model::State
+        } else if t.output_void {
             Model::Safety
         } else if t.exit.is_some() || !t.obligations.is_empty() {
             Model::Conditional
@@ -54,7 +65,9 @@ impl Analysis {
             .map(|o| o.description.clone())
             .collect();
         let assumptions = t.domain.clone();
-        let word_error = if t.output_void {
+        let word_error = if !writes.is_empty() {
+            Some("receiver writes, use an inline postcondition or assess --safety-only".into())
+        } else if t.output_void {
             Some("void function, use assess --safety-only".into())
         } else {
             t.into_total().err().map(|e| format!("{e:#}"))
@@ -64,6 +77,7 @@ impl Analysis {
             word_error,
             obligations,
             assumptions,
+            writes,
         }
     }
 }
@@ -222,6 +236,7 @@ pub fn run(opt: &Options) -> Result<()> {
         (Model::Word, 0),
         (Model::Conditional, 0),
         (Model::Safety, 0),
+        (Model::State, 0),
         (Model::Unsupported, 0),
     ]);
     let mut reasons = BTreeMap::new();
@@ -256,10 +271,11 @@ pub fn run(opt: &Options) -> Result<()> {
             units.len()
         );
         println!(
-            "{} word models, {} conditional, {} safety only, {} unsupported",
+            "{} word models, {} conditional, {} safety only, {} state transitions, {} unsupported",
             counts[&Model::Word],
             counts[&Model::Conditional],
             counts[&Model::Safety],
+            counts[&Model::State],
             counts[&Model::Unsupported]
         );
         if !source.is_dir() || !opt.only.is_empty() {

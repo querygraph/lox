@@ -233,10 +233,14 @@ pub fn reduce(
     let mut claim = format!("Code.safe_{name} {args}");
     if !identical && rule.kind != Kind::Safety {
         let (mut eq, mut text) = if rule.kind == Kind::Postcondition {
-            (
-                rule.actual.clone(),
-                format!("Spec.{name} {args} (Code.{name} {args})"),
-            )
+            let mut post = format!("Spec.{name} {args}");
+            for output in &rule.outputs {
+                if output.name != f.name {
+                    models.push(output.clone());
+                }
+                post.push_str(&format!(" (Code.{} {args})", output.name));
+            }
+            (rule.actual.clone(), post)
         } else {
             let op = format!("eq{}", f.body.bits);
             (

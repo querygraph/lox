@@ -480,3 +480,104 @@ int digit(unsigned char c) { return Worker::hexval(c); }
     assert!((65..=70).contains(&c) || (97..=102).contains(&c));
     assert_eq!(r["example"]["result"], (c | 32) - 87);
 }
+
+#[test]
+#[ignore = "requires PluPlu, native FTLC and both AnTT kernels"]
+fn real_budget_transitions_and_vector_clear() {
+    let src = PathBuf::from(env::var_os("PLUPLU").unwrap()).join("src");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // Match a declaration once. The body and all constants come from
+    // the checkout. Contracts are inserted only in these scratch files.
+    let annotate = |source: String, decl: &str, clauses: &str| {
+        assert_eq!(source.matches(decl).count(), 1, "{decl}");
+        source.replace(decl, &format!("{clauses}\n{decl}"))
+    };
+    let base = annotate(
+        fs::read_to_string(src.join("base.h")).unwrap(),
+        "  void clear() { n = 0; }",
+        "  //@ ensures this->n == 0u",
+    );
+    let probe = annotate(
+        fs::read_to_string(src.join("probe.h")).unwrap(),
+        "  void begin(u64 steps)",
+        r#"  //@ ensures this->steps0 == steps && this->limit == this->START
+  //@ ensures this->inside == 0 && this->lost == 0"#,
+    );
+    let probe = annotate(
+        probe,
+        "  void ended(u64 spent)",
+        r#"  //@ ensures this->inside == old(this->inside) + spent
+  //@ ensures this->limit == (old(this->limit) > this->START ? old(this->limit) >> 1u : old(this->limit))"#,
+    );
+    let probe = annotate(
+        probe,
+        "  void ran_out(u64 spent)",
+        r#"  //@ ensures this->inside == old(this->inside) + spent
+  //@ ensures this->lost == old(this->lost) + spent
+  //@ ensures this->limit == (old(this->limit) < 16777216ull ? old(this->limit) + old(this->limit) : old(this->limit))"#,
+    );
+    fs::write(dir.join("base.h"), base).unwrap();
+    fs::write(dir.join("probe.h"), &probe).unwrap();
+    fs::write(dir.join("case.cpp"), include_str!("cpp/probe.cpp")).unwrap();
+    assert!(
+        ftlc()
+            .current_dir(dir)
+            .args(["-std=c++23", "-O3", "case.cpp", "-o", "probe"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(Command::new(dir.join("probe")).status().unwrap().success());
+
+    for (file, names) in [
+        ("base.h", &["Vec::clear"][..]),
+        (
+            "probe.h",
+            &[
+                "ProbeBudget::begin",
+                "ProbeBudget::ended",
+                "ProbeBudget::ran_out",
+            ][..],
+        ),
+    ] {
+        let mut opts = vec!["assess", file];
+        for name in names {
+            opts.extend(["--only", name]);
+        }
+        let good = lox(dir, &opts, 0);
+        let rows = good["functions"].as_array().unwrap();
+        assert_eq!(rows.len(), names.len());
+        for name in names {
+            let row = rows.iter().find(|r| r["id"] == *name).unwrap();
+            assert_eq!(row["scope"], "state_and_safety");
+            assert_eq!(row["verdict"], "proved");
+            assert_eq!(
+                row["evidence"]["kernels"],
+                serde_json::json!(["new", "proved"])
+            );
+        }
+    }
+    let bad = probe.replace("limit < MOST", "limit <= MOST");
+    assert_ne!(probe, bad);
+    fs::write(dir.join("probe.h"), bad).unwrap();
+    let bad = lox(
+        dir,
+        &["assess", "probe.h", "--only", "ProbeBudget::ran_out"],
+        1,
+    );
+    let row = &bad["functions"][0];
+    assert_eq!(row["verdict"], "refuted");
+    let limit = row["rule"]["contract"]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|p| p == "this->limit")
+        .unwrap();
+    assert_eq!(row["example"]["inputs"][limit], 1u64 << 24);
+    assert_eq!(row["example"]["after"]["this->limit"], 1u64 << 25);
+    assert_eq!(
+        row["witness_evidence"]["kernels"],
+        serde_json::json!(["new", "proved"])
+    );
+}

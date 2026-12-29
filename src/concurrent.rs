@@ -477,6 +477,7 @@ pub fn translate<'a>(root: Entity<'a>, f: Entity<'a>, peer: &str) -> Result<(Tra
             exit: Some(symbolic.allowed),
             output_signed: false,
             output_void: false,
+            updates: vec![],
             standard: vec![],
             instances: vec![],
         },

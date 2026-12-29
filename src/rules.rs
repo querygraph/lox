@@ -19,6 +19,8 @@ pub enum Kind {
 pub struct Rule {
     pub spec: String,
     pub definitions: Vec<Function>,
+    /// Ordered projections supplied to a postcondition, including a result if present.
+    pub outputs: Vec<Function>,
     pub safety: Vec<frontend::Obligation>,
     pub expected: Expr,
     pub actual: Expr,
@@ -78,20 +80,21 @@ fn mentions(e: &Expr, i: usize) -> bool {
     }
 }
 
-pub fn inline(
-    clang: &Clang,
-    source: &Function,
-    inputs: &[frontend::Input],
-    standard: &[frontend::StandardParam],
-    output_signed: bool,
-    rules: &[String],
-) -> Result<Rule> {
+pub fn inline(clang: &Clang, target: &frontend::Translation, rules: &[String]) -> Result<Rule> {
+    let source = &target.code;
+    let inputs = &target.inputs;
+    let standard = &target.standard;
+    let output_signed = target.output_signed;
+    let state = !target.updates.is_empty();
     let paths = inputs.iter().map(|p| p.path.clone()).collect::<Vec<_>>();
     let mut params = Vec::new();
     let mut aliases = Vec::new();
     let mut arrays = std::collections::BTreeMap::<String, (&str, Vec<String>)>::new();
     for (i, path) in paths.iter().enumerate() {
-        ensure!(!path.starts_with("lox_input_"), "reserved contract alias");
+        ensure!(
+            !path.starts_with("lox_input_") && !path.starts_with("lox_final_"),
+            "reserved contract alias"
+        );
         let alias = format!("lox_input_{i}");
         if standard
             .iter()
@@ -101,6 +104,11 @@ pub fn inline(
             continue;
         }
         if let Some(member) = path.strip_prefix("this->") {
+            if state {
+                // Explicit this-> paths leave a same-named parameter unambiguous.
+                params.push(alias);
+                continue;
+            }
             ensure!(
                 !paths.iter().any(|param| param == member),
                 "field shadows a parameter: {member}"
@@ -151,6 +159,7 @@ pub fn inline(
     let mut returns = None;
     let mut safe = false;
     let receiver = Regex::new(r"\bthis[ \t]*->[ \t]*([A-Za-z_]\w*)")?;
+    let old = Regex::new(r"\bold\s*\(\s*this\s*->\s*([A-Za-z_]\w*)\s*\)")?;
     for line in rules {
         ensure!(!line.contains("lox_head_"), "reserved loop state name");
         if line.starts_with("invariant ")
@@ -159,14 +168,48 @@ pub fn inline(
         {
             continue;
         }
+        if state {
+            checked_expression(line)?;
+        }
         for field in receiver.captures_iter(line) {
             ensure!(
                 paths.contains(&format!("this->{}", &field[1])),
                 "contract reads an unavailable field"
             );
         }
-        ensure!(!line.contains("lox_input_"), "reserved contract alias");
-        let mut line = receiver.replace_all(line, "$1").into_owned();
+        ensure!(
+            !line.contains("lox_input_") && !line.contains("lox_final_"),
+            "reserved contract alias"
+        );
+        let mut line = if state {
+            let post = line.starts_with("ensures ");
+            let slot = |caps: &regex::Captures<'_>| {
+                // Every this-> occurrence was checked above.
+                paths
+                    .iter()
+                    .position(|name| name == &format!("this->{}", &caps[1]))
+                    .expect("validated receiver field")
+            };
+            ensure!(
+                post || !old.is_match(line),
+                "old is only valid in a postcondition"
+            );
+            let line = old.replace_all(line, |caps: &regex::Captures<'_>| {
+                format!("lox_input_{}", slot(caps))
+            });
+            receiver
+                .replace_all(&line, |caps: &regex::Captures<'_>| {
+                    let i = slot(caps);
+                    if post && target.updates.iter().any(|(j, _)| i == *j) {
+                        format!("lox_final_{i}")
+                    } else {
+                        format!("lox_input_{i}")
+                    }
+                })
+                .into_owned()
+        } else {
+            receiver.replace_all(line, "$1").into_owned()
+        };
         for (pattern, alias) in &aliases {
             line = pattern.replace_all(&line, alias).into_owned();
         }
@@ -189,6 +232,14 @@ pub fn inline(
     ensure!(
         usize::from(returns.is_some()) + usize::from(!post.is_empty()) + usize::from(safe) == 1,
         "supply one returns clause, one or more ensures clauses, or safe"
+    );
+    ensure!(
+        !state || safe || !post.is_empty(),
+        "receiver writes require ensures or safe"
+    );
+    ensure!(
+        !target.output_void || safe || state,
+        "void requires a safety assessment or receiver writes"
     );
     let sig = params
         .iter()
@@ -247,20 +298,41 @@ pub fn inline(
             spec: word::model(std::slice::from_ref(&valid)),
             guard: (!pre.is_empty()).then(|| valid.body.clone()),
             definitions: vec![valid],
+            outputs: vec![],
             safety: vec![],
             actual: Expr::lit(1, 1),
             expected: Expr::lit(1, 1),
             kind: Kind::Safety,
         });
     }
+    let mut outputs = vec![];
     if let Some(x) = &returns {
         cpp.push_str(&format!(
             "{ret} contract({sig}) {{ {locals}return ({x}); }}\n"
         ));
     } else {
+        let mut arguments = vec![];
+        if !sig.is_empty() {
+            arguments.push(sig.clone());
+        }
+        if !target.output_void {
+            arguments.push(format!("{ret} result"));
+            outputs.push(source.clone());
+        }
+        for (slot, body) in &target.updates {
+            let t = &inputs[*slot];
+            let ty = ctype(t.bits, t.signed);
+            arguments.push(format!("{ty} lox_final_{slot}"));
+            outputs.push(Function {
+                name: format!("updated_{slot}"),
+                inputs: source.inputs.clone(),
+                body: body.clone(),
+                location: source.location.clone(),
+            });
+        }
         cpp.push_str(&format!(
-            "bool contract({sig}{}{ret} result) {{ {locals}return {}; }}\n",
-            if sig.is_empty() { "" } else { ", " },
+            "bool contract({}) {{ {locals}return {}; }}\n",
+            arguments.join(", "),
             post.join(" && ")
         ));
     }
@@ -276,7 +348,13 @@ pub fn inline(
         .context("invalid rule")?;
     let spec = terms.remove(0);
     ensure!(
-        spec.inputs.len() == inputs.len() + usize::from(returns.is_none())
+        spec.inputs.len() == inputs.len() + outputs.len()
+            && spec
+                .inputs
+                .iter()
+                .skip(inputs.len())
+                .zip(&outputs)
+                .all(|(p, f)| p.bits == f.body.bits)
             && spec
                 .inputs
                 .iter()
@@ -298,13 +376,14 @@ pub fn inline(
         .enumerate()
         .map(|(i, w)| Expr::arg(*w, i))
         .collect::<Vec<_>>();
-    args.push(source.body.clone());
+    args.extend(outputs.iter().map(|f| f.body.clone()));
     for check in &mut safety {
         check.condition = check.condition.substitute(&args);
         check.description = format!("contract: {}", check.description);
     }
     let mut is_post = returns.is_none();
     if is_post
+        && !state
         && let Term::App(op, xs) = &rule.body.term
         && op == &format!("eq{}", source.body.bits)
         && xs.len() == 2
@@ -313,10 +392,14 @@ pub fn inline(
     {
         rule.body = xs[1].clone();
         rule.inputs.pop();
+        outputs.clear();
         is_post = false;
     }
     let (actual, expected) = if is_post {
-        ensure!(mentions(&rule.body, n), "ensures does not mention result");
+        ensure!(
+            (n..args.len()).any(|index| mentions(&rule.body, index)),
+            "ensures must mention a result or final field"
+        );
         (rule.body.substitute(&args), Expr::lit(1, 1))
     } else {
         (source.body.clone(), rule.body.clone())
@@ -326,6 +409,7 @@ pub fn inline(
     Ok(Rule {
         spec: word::model(&defs),
         definitions: defs,
+        outputs,
         safety,
         actual,
         expected,

@@ -74,7 +74,7 @@ fn schedule<'a>(tasks: &mut Vec<Task<'a>>, c: Cycle<'a>) {
     tasks.push(Task::Do(c.body));
 }
 
-fn check_size(x: &Expr) -> Result<()> {
+pub(super) fn check_size(x: &Expr) -> Result<()> {
     let mut work = vec![(x, 0)];
     let mut count = 0;
     while let Some((x, d)) = work.pop() {

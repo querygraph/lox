@@ -125,7 +125,6 @@ impl Assessment<'_> {
         } = selected;
         let params = target.inputs.iter().map(|p| &p.path).collect::<Vec<_>>();
         let mut authored = self.proof.clone();
-        let f = &mut target.code;
         let mut promise = item.rules.clone();
         let role = pluplu::export(self.filename, &item.id);
         let rule = if !promise.is_empty() {
@@ -133,7 +132,7 @@ impl Assessment<'_> {
                 self.spec.is_none(),
                 "both inline and companion contracts present"
             );
-            f.name = if promise.iter().any(|s| s == "safe") {
+            target.code.name = if promise.iter().any(|s| s == "safe") {
                 "subject_safety"
             } else {
                 "subject"
@@ -143,15 +142,13 @@ impl Assessment<'_> {
                 authored.is_none(),
                 "cannot combine an authored proof with inline rules"
             );
-            rules::inline(
-                self.clang,
-                f,
-                &target.inputs,
-                &target.standard,
-                target.output_signed,
-                &promise,
-            )?
+            rules::inline(self.clang, &target, &promise)?
         } else {
+            ensure!(
+                target.updates.is_empty(),
+                "receiver writes require an inline ensures or safe contract"
+            );
+            let f = &mut target.code;
             ensure!(
                 target.obligations.is_empty(),
                 "conditional safety requires an inline contract"
@@ -177,6 +174,7 @@ impl Assessment<'_> {
             Rule {
                 spec: text,
                 definitions: Vec::new(),
+                outputs: Vec::new(),
                 safety: Vec::new(),
                 guard: None,
                 kind: Kind::Equality,
@@ -184,13 +182,26 @@ impl Assessment<'_> {
                 actual: f.body.clone(),
             }
         };
+        let f = &target.code;
+        let state = !target.updates.is_empty();
         let safety_only = rule.kind == Kind::Safety;
         let output = (!target.output_void).then_some(f.body.bits);
-        let contract = json!({"rules":promise,"signature":item.signature,"parameters":params,"domain":target.domain,"inputs":f.inputs,"types":target.inputs,"output":output,"output_signed":target.output_signed,"spec":rule.spec});
+        let mut contract = json!({"rules":promise,"signature":item.signature,"parameters":params,"domain":target.domain,"inputs":f.inputs,"types":target.inputs,"output":output,"output_signed":target.output_signed,"spec":rule.spec});
+        if state {
+            contract["writes"] = json!(
+                target
+                    .updates
+                    .iter()
+                    .map(|(i, _)| &target.inputs[*i].path)
+                    .collect::<Vec<_>>()
+            );
+        }
         let rule_hash = digest(serde_json::to_vec(&contract)?);
         let mut report = result(item, "open", "AnTT has not proved the rule");
         report["scope"] = json!(if safety_only {
             "safety"
+        } else if state {
+            "state_and_safety"
         } else {
             "result_and_safety"
         });
@@ -350,7 +361,11 @@ impl Assessment<'_> {
                 .context("counterexample escaped the supported fragment")?;
             report["verdict"] = json!("refuted");
             let args = arguments(&target.inputs, &xs);
-            report["message"] = if rule.kind == Kind::Postcondition {
+            report["message"] = if state {
+                json!(format!(
+                    "Failed for {args}. The final state violates the postcondition"
+                ))
+            } else if rule.kind == Kind::Postcondition {
                 json!(format!(
                     "Failed for {args}. Result {actual} violates the rule"
                 ))
@@ -361,7 +376,17 @@ impl Assessment<'_> {
                     decimal(b, f.body.bits, target.output_signed)
                 ))
             };
-            report["example"] = json!({"inputs":xs,"result":actual,"observed":a,"expected":b});
+            report["example"] = json!({"inputs":xs,"result":(!target.output_void).then_some(actual),"observed":a,"expected":b});
+            if state {
+                let mut fields = BTreeMap::new();
+                for (slot, field) in &target.updates {
+                    fields.insert(
+                        &target.inputs[*slot].path,
+                        evaluate::run(field, &xs).context("missing final field")?,
+                    );
+                }
+                report["example"]["after"] = json!(fields);
+            }
             return Ok(report);
         }
         let claim = format!("lox.checked_{}", f.name);
@@ -370,6 +395,8 @@ impl Assessment<'_> {
                 report["verdict"] = json!("proved");
                 report["message"] = json!(if safety_only {
                     "Safety obligations proved by both AnTT kernels"
+                } else if state {
+                    "Receiver postcondition and safety proved by both AnTT kernels"
                 } else {
                     "Result rule proved by both AnTT kernels"
                 });

@@ -173,6 +173,7 @@ fn closed_witness_and_universal_claim_reject_tampering() {
             actual: f.body.clone(),
             expected: goal.body.clone(),
             definitions: vec![goal],
+            outputs: vec![],
         };
         proof::project(dir.path(), std::slice::from_ref(&f), Some(&rule.spec), None).unwrap();
         let reduction =
