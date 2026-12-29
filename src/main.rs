@@ -3,6 +3,7 @@ mod arena;
 mod assess;
 mod circuit;
 mod claims;
+mod concurrent;
 mod cpp;
 mod decision;
 mod frontend;

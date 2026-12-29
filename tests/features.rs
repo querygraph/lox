@@ -40,8 +40,24 @@ fn assess(text: &str, name: &str, want: &str) -> Value {
     let r = &rows[0];
     assert_eq!(r["id"], name);
     assert_eq!(r["verdict"], want, "{name}: {r}");
-    if want == "proved" {
-        assert_eq!(r["evidence"]["kernels"], json!(["new", "proved"]));
+    let proof = if want == "proved" {
+        assert!(r.get("witness_evidence").is_none());
+        Some(&r["evidence"])
+    } else {
+        assert!(r.get("evidence").is_none());
+        if want == "refuted" {
+            assert_eq!(r["witness_evidence"]["inputs"], r["example"]["inputs"]);
+            assert!(
+                r["witness_evidence"]["claim"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("lox.checked_failure_")
+            );
+        }
+        r.get("witness_evidence")
+    };
+    if let Some(proof) = proof {
+        assert_eq!(proof["kernels"], json!(["new", "proved"]));
         let project = tmp
             .path()
             .join("check")
@@ -51,8 +67,7 @@ fn assess(text: &str, name: &str, want: &str) -> Value {
             log.contains("axioms: none") && log.ends_with("passed\n"),
             "{log}"
         );
-    } else {
-        assert!(r.get("evidence").is_none());
+        assert!(log.contains(proof["claim"].as_str().unwrap()));
     }
     r.clone()
 }
@@ -470,4 +485,89 @@ fn liveness_follows_aliases_release_move_and_early_returns() {
             .unwrap()
             .contains("lifetime of a local")
     );
+}
+
+#[test]
+#[ignore = "requires native FTLC with C++ library headers and AnTT"]
+fn two_actors_publish_a_payload_without_a_race() {
+    let src = include_str!("cpp/publication.cpp");
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("case.cpp"), src).unwrap();
+    native(tmp.path());
+    let good = assess(src, "receive", "proved");
+    let graph = &good["concurrency"];
+    assert_eq!(graph["allowed"], 2);
+    assert_eq!(graph["variables"], json!(["saw_ready"]));
+    assert_eq!(graph["cases"][0]["result"], 0);
+    assert_eq!(graph["cases"][1]["result"], 42);
+    assert_eq!(graph["events"][1]["order"], "release");
+    assert_eq!(graph["events"][2]["order"], "acquire");
+    for broken in [
+        src.replace("order_release", "order_relaxed"),
+        src.replace("order_acquire", "order_relaxed"),
+        src.replace("    payload = 42u;\n", "")
+            .replace("order_release);", "order_release);\n    payload = 42u;"),
+    ] {
+        // Never run an ill-defined program. Check its conflicting events.
+        let bad = assess(&broken, "receive", "refuted");
+        assert_eq!(bad["example"]["inputs"], json!([1]));
+        assert!(
+            bad["example"]["violated"]
+                .as_str()
+                .unwrap()
+                .contains("data race on payload")
+        );
+        assert_eq!(bad["concurrency"]["cases"][1]["race"], true);
+        assert!(bad["concurrency"]["cases"][1]["result"].is_null());
+    }
+    let wrong = assess(
+        &src.replace("payload = 42u", "payload = 43u"),
+        "receive",
+        "refuted",
+    );
+    assert_eq!(wrong["example"]["result"], 43);
+    assert_eq!(wrong["example"]["expected"], 42);
+    assert_eq!(wrong["concurrency"]["cases"][1]["race"], false);
+    assess(src, "receive", "proved");
+}
+
+#[test]
+#[ignore = "requires native FTLC with C++ library headers and AnTT"]
+fn two_actors_distinguish_memory_orders() {
+    let src = include_str!("cpp/store_buffer.cpp");
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("case.cpp"), src).unwrap();
+    native(tmp.path());
+    let sc = assess(src, "right", "proved");
+    let g = &sc["concurrency"];
+    assert_eq!(g["allowed"], 3);
+    assert_eq!(g["cases"][0]["admitted"], false);
+    assert_eq!(g["cases"][0]["reads_from_store"], json!([0, 0]));
+    let weak = src
+        .replace(".store(1u)", ".store(1u, std::memory_order_relaxed)")
+        .replace(".load()", ".load(std::memory_order_relaxed)");
+    let both_zero = assess(&weak, "right", "refuted");
+    assert_eq!(both_zero["concurrency"]["allowed"], 4);
+    assert_eq!(both_zero["example"]["inputs"], json!([0, 0]));
+    assert_eq!(both_zero["example"]["result"], 0);
+    let ra = weak
+        .replace(
+            "1u, std::memory_order_relaxed",
+            "1u, std::memory_order_release",
+        )
+        .replace(
+            "load(std::memory_order_relaxed)",
+            "load(std::memory_order_acquire)",
+        );
+    assert_eq!(assess(&ra, "right", "refuted")["concurrency"]["allowed"], 4);
+    for broken in [
+        src.replace("a.store(1u)", "a.store(1u, std::memory_order_relaxed)"),
+        src.replace("a.store(1u)", "a.fetch_add(1u)"),
+        src.replace("a.store(1u)", "a.store(0u); a.store(1u)"),
+        src.replace("concurrent left", "concurrent right"),
+        src.replace("//@ ensures", "//@ requires saw_a\n//@ ensures"),
+    ] {
+        let bad = assess(&broken, "right", "unknown");
+        assert!(bad.get("witness_evidence").is_none());
+    }
 }

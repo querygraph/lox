@@ -58,6 +58,7 @@ mod sequence;
 use data::{Data, Record};
 pub use sequence::StandardParam;
 pub use sequence::instance;
+pub use sequence::standard_class;
 mod memory;
 use memory::{Address, Bindings};
 

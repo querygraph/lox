@@ -88,6 +88,17 @@ fn lifetime_laws() -> Result<()> {
     )
 }
 
+#[test]
+#[ignore = "requires Rat with offline Rattle"]
+fn synchronization_laws() -> Result<()> {
+    local_contracts(
+        include_str!("../src/synchronization.rs"),
+        "release && acquire && reads_store\n}",
+        "release && reads_store\n}",
+        "synchronizes-returns-clause-exact",
+    )
+}
+
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     let result = cmd.output().with_context(|| format!("running {cmd:?}"))?;
     ensure!(
@@ -336,6 +347,7 @@ fn rox() -> Result<()> {
         "layout.rs.rox.json",
         "script.rs.rox.json",
         "lifetime.rs.rox.json",
+        "synchronization.rs.rox.json",
     ];
     with_rats(
         |rats, target| {
@@ -345,12 +357,14 @@ fn rox() -> Result<()> {
                 checker.args(["--crate", &format!("crates/{name}"), "--out"]);
                 run(checker.arg(target.join(report)))?;
             }
-            let mut checker = cargo(rats, target, "run");
-            checker.args(["--quiet", "--bin", "check-rox", "--"]);
-            checker.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lifetime.rs"));
-            run(checker
-                .arg("--out")
-                .arg(target.join("lifetime.rs.rox.json")))?;
+            for module in ["lifetime", "synchronization"] {
+                let mut checker = cargo(rats, target, "run");
+                checker.args(["--quiet", "--bin", "check-rox", "--"]);
+                checker.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("src/{module}.rs")));
+                run(checker
+                    .arg("--out")
+                    .arg(target.join(format!("{module}.rs.rox.json"))))?;
+            }
             Ok(())
         },
         &reports,

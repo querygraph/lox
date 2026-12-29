@@ -145,3 +145,57 @@ fn closed_integer_evaluations() {
         panic!("{e:#}\n{log}");
     }
 }
+
+#[test]
+#[ignore = "requires both AnTT kernels"]
+fn closed_witness_and_universal_claim_reject_tampering() {
+    use std::fs;
+    let x = Expr::arg(1, 0);
+    for failure in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Function {
+            name: "subject".into(),
+            inputs: vec![1],
+            body: if failure {
+                x.clone()
+            } else {
+                Expr::app(1, "or1", vec![x.clone(), x.clone().not_bit()])
+            },
+            location: "test".into(),
+        };
+        let mut goal = f.clone();
+        goal.body = Expr::lit(1, 1);
+        let rule = super::rules::Rule {
+            spec: word::model(std::slice::from_ref(&goal)),
+            guard: None,
+            safety: vec![],
+            post: false,
+            actual: f.body.clone(),
+            expected: goal.body.clone(),
+            definitions: vec![goal],
+        };
+        proof::project(dir.path(), std::slice::from_ref(&f), Some(&rule.spec), None).unwrap();
+        let reduction = super::decision::reduce(dir.path(), &f, &rule, &[], None, None).unwrap();
+        let (suffix, before, after) = if failure {
+            assert_eq!(reduction.counterexample, Some(vec![0]));
+            (
+                "failure_subject",
+                "decision_subject off)",
+                "decision_subject on)",
+            )
+        } else {
+            assert!(reduction.counterexample.is_none());
+            ("subject", "arg0) Word.on", "arg0) Word.off")
+        };
+        let claims = [format!("lox.checked_{suffix}")];
+        proof::replay(dir.path(), &claims, 90).unwrap();
+        let goals = dir.path().join("src/Goals.antt");
+        let original = fs::read_to_string(&goals).unwrap();
+        assert_eq!(original.matches(before).count(), 1);
+        fs::write(goals, original.replace(before, after)).unwrap();
+        let err = proof::replay(dir.path(), &claims, 90).unwrap_err();
+        assert!(err.is::<proof::Refused>(), "{err:#}");
+        let log = fs::read_to_string(dir.path().join("kernels.log")).unwrap();
+        assert!(log.contains("Lox: AnTT refused"), "{log}");
+    }
+}

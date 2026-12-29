@@ -147,7 +147,10 @@ pub fn inline(
     let receiver = Regex::new(r"\bthis[ \t]*->[ \t]*([A-Za-z_]\w*)")?;
     for line in rules {
         ensure!(!line.contains("lox_head_"), "reserved loop state name");
-        if line.starts_with("invariant ") || line.starts_with("decreases ") {
+        if line.starts_with("invariant ")
+            || line.starts_with("decreases ")
+            || line.starts_with("concurrent ")
+        {
             continue;
         }
         for field in receiver.captures_iter(line) {

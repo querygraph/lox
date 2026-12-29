@@ -34,6 +34,7 @@ fn arguments(inputs: &[frontend::Input], xs: &[u64]) -> String {
 }
 
 struct Target {
+    concurrency: Option<Value>,
     code: Function,
     params: Vec<String>,
     inputs: Vec<frontend::Input>,
@@ -73,9 +74,28 @@ fn targets(clang: &Clang, path: &Path, text: &str, items: &[Item]) -> Result<Vec
                     "ambiguous definition on line {}",
                     item.line
                 );
-                let t = frontend::for_rules(clang, *f, &item.rules)?;
+                let concurrent = item
+                    .rules
+                    .iter()
+                    .filter_map(|s| s.strip_prefix("concurrent "))
+                    .collect::<Vec<_>>();
+                let (t, concurrency) = match concurrent.as_slice() {
+                    [] => (frontend::for_rules(clang, *f, &item.rules)?, None),
+                    [peer] => {
+                        ensure!(
+                            item.rules.iter().all(|s| s.starts_with("concurrent ")
+                                || s.starts_with("returns ")
+                                || s.starts_with("ensures ")),
+                            "concurrency claims cover all admitted executions"
+                        );
+                        let (t, report) = crate::concurrent::translate(root, *f, peer)?;
+                        (t, Some(report))
+                    }
+                    _ => bail!("expected a single concurrent partner"),
+                };
                 let params = t.inputs.iter().map(|p| p.path.clone()).collect();
                 Ok(Target {
+                    concurrency,
                     code: t.code,
                     inputs: t.inputs,
                     output_signed: t.output_signed,
@@ -193,7 +213,10 @@ impl Assessment<'_> {
         report["project"] = json!(relative.to_str().unwrap());
         report["export"] = json!(f.name);
         let checks = &mut target.checks;
-        let induction = target.exit.is_some();
+        let induction = target.exit.is_some() && target.concurrency.is_none();
+        if let Some(concurrency) = &target.concurrency {
+            report["concurrency"] = concurrency.clone();
+        }
         let exit = target.exit.clone().unwrap_or_else(|| Expr::lit(1, 1));
         let result_guard = rule
             .guard
@@ -227,14 +250,21 @@ impl Assessment<'_> {
                 evaluate::witness(&f.inputs, &rule.actual, &rule.expected, Some(&result_guard))
                     .map(|(xs, _, _)| xs);
         }
-        if example.is_none()
-            && !rule.definitions.is_empty()
-            && (induction
-                || !checks.is_empty()
-                || rule.guard.is_some()
-                || rule.actual != rule.expected)
+        if example.is_some()
+            || (!rule.definitions.is_empty()
+                && (target.exit.is_some()
+                    || !checks.is_empty()
+                    || rule.guard.is_some()
+                    || rule.actual != rule.expected))
         {
-            match crate::decision::reduce(dir, f, &rule, checks, target.exit.as_ref()) {
+            match crate::decision::reduce(
+                dir,
+                f,
+                &rule,
+                checks,
+                target.exit.as_ref(),
+                example.take(),
+            ) {
                 Ok(reduction) => {
                     report["decisions"] = json!({"nodes":reduction.nodes,"steps":reduction.steps});
                     example = reduction.counterexample;
@@ -252,6 +282,19 @@ impl Assessment<'_> {
                     evaluate::run(guard, &xs) == Some(1),
                     "invalid counterexample outside precondition"
                 );
+            }
+            let claim = format!("lox.checked_failure_{}", f.name);
+            match proof::replay(dir, std::slice::from_ref(&claim), self.timeout) {
+                Ok(hashes) => {
+                    report["witness_evidence"] = json!({"claim":claim,"inputs":xs,"kernels":["new","proved"],"tools":hashes,"sha256":crate::artifacts(dir)?});
+                }
+                Err(e) => {
+                    report["verdict"] = json!("unknown");
+                    report["message"] =
+                        json!("Could not verify the proposed witness in both AnTT kernels");
+                    report["detail"] = json!(format!("{e:#}"));
+                    return Ok(report);
+                }
             }
             for o in checks {
                 if evaluate::run(&o.condition, &xs).context("undefined example condition")? == 0 {
@@ -286,9 +329,11 @@ impl Assessment<'_> {
             }
             let a = evaluate::run(&rule.actual, &xs).context("cannot evaluate the result")?;
             let b = evaluate::run(&rule.expected, &xs).context("cannot evaluate the contract")?;
-            ensure!(a != b, "circuit counterexample did not reproduce");
+            ensure!(
+                a != b && evaluate::run(&exit, &xs) == Some(1),
+                "circuit counterexample did not reproduce"
+            );
             if induction {
-                ensure!(evaluate::run(&exit, &xs) == Some(1), "invalid loop exit");
                 report["message"] = json!("The invariant does not imply the result at loop exit");
                 report["induction"]["failed"] =
                     json!({"state":xs,"condition":"exit implies result"});

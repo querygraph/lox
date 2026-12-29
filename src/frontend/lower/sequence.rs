@@ -54,7 +54,7 @@ pub fn instance(f: Entity) -> Result<String> {
     }
 }
 
-pub(super) fn standard_class(d: Entity<'_>, name: &str) -> bool {
+pub fn standard_class(d: Entity<'_>, name: &str) -> bool {
     if !d.is_in_system_header() || d.get_name().as_deref() != Some(name) {
         return false;
     }

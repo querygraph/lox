@@ -169,7 +169,11 @@ Lox translates each access into a selection and a separate bounds check on
 the path that reaches it. AnTT checks definedness and the result under the
 precondition. Unconditional `lox model` rejects pending safety obligations.
 The decision procedure generates proof terms for the same two kernels.
-Witnesses are evaluated again on the word expressions before being reported.
+For a failing obligation, Lox evaluates the input on the word expressions
+and asks both AnTT kernels to reduce that same obligation at those inputs to
+false. The report records this under `witness_evidence`, separately from
+`evidence` for a successful universal proof. If replay fails the result is
+inconclusive.
 
 Bodies may update automatic scalar values and local arrays, branch, return
 early and call supported, nonrecursive functions in the same translation
@@ -247,6 +251,45 @@ This last requirement is a resource policy. Leaking storage alone does
 not imply C++ undefined behavior. See the [Rats predicates](src/lifetime.rs)
 and their [AnTT definitions](src/Word.antt).
 
+### Two concurrent actors
+
+The [publication example](tests/cpp/publication.cpp) gives `receive` a
+partner using `//@ concurrent publish`. Both parameterless functions run
+once after initialization. The contract can use `saw_ready` to mean that
+the load read from the store in the example. That choice carries information
+even when a store writes the original value.
+
+```sh
+lox assess tests/cpp/publication.cpp --only receive --out build/publication
+lox assess tests/cpp/store_buffer.cpp --only right --out build/buffering
+```
+
+The first proof checks the result and the absence of a
+[data race](https://eel.is/c++draft/intro.races) on the payload. Changing
+either the release or the acquire to relaxed exposes the race. The
+[store buffering example](tests/cpp/store_buffer.cpp) rules out both
+loads seeing the initial zero under sequential consistency. Relaxed
+operations allow the zero pair. The checker uses the C++
+[atomic ordering rules](https://eel.is/c++draft/atomics.order) for this
+finite fragment.
+
+* The two straight-line actors have at most six events and no competing
+  accesses from other code. Each object has an explicit literal initializer,
+  one literal store and one load. Values are `bool` or 32-bit `unsigned`.
+* All atomic operations are sequentially consistent, or stores use release
+  or relaxed ordering and loads use acquire or relaxed ordering. The checked
+  actor may guard a final ordinary payload read with an atomic load.
+  Mixed SC and weaker orders, fences, read-modify-write operations and extra
+  loads or stores are unsupported.
+* Lox constructs a symbolic happens-before relation and checks every choice
+  of which store each load observes against an independent evaluator. For
+  sequential consistency the evaluator tries the actual interleavings.
+  The report lists events and cases in `concurrency`. The kernels check
+  the resulting word theorem. The reduction from the C++ memory model
+  to this finite graph is a trusted part of Lox.
+
+### Coverage and executable AnTT
+
 In a project build, `definitions.json` lists each definition and its first
 translation error in `word_error`. A null error means the reader can model
 the body. Check `report.json` for the selected claims and kernel results.
@@ -277,8 +320,8 @@ the replay. The parser stays in Lox.
 | --- | --- |
 | `make lox-test` | Rust tests and live C++ checks with FTLC and both AnTT kernels |
 | `make lox-interop` | Edit and repair a real C++ rule, then run Rox work and compare on native and portable reports |
-| `make lox-prove` | The Lox library and its three Rats dependencies together, then the shared native tests, direct contracts and three deliberate faults |
-| `make lox-rox` | Safety, absence of panics, termination and every `//@` rule in all three Rats crates |
+| `make lox-prove` | The Lox library and its three Rats dependencies together, then native tests and direct contracts with deliberate faults in shared and local code |
+| `make lox-rox` | Safety, absence of panics, termination and every `//@` rule in the three Rats crates and the Lox lifetime and synchronization predicates |
 | `make lox-rattle` | Everything in `lox-prove` plus the shared compatibility probes, recorded in `target/rattle.json` |
 | `make lox-den` | The four package proofs and a standalone Rats script fetched from a signed Den |
 | `make lox-features` | Exercise C++ examples and failing edits with FTLC and both AnTT kernels |
@@ -315,7 +358,8 @@ Use a prepared Rat 0.3.0 installation with the Rattle revision in
 install Rox at `.tools/rox/bin/rox`, put it on PATH or set `ROX=/path/to/rox`.
 The shared checker validates the source digests, prover, target, functions
 and rules before Lox saves `target/layout.rs.rox.json`,
-`target/flow.rs.rox.json` and `target/script.rs.rox.json`.
+`target/flow.rs.rox.json`, `target/script.rs.rox.json`, `target/lifetime.rs.rox.json`
+and `target/synchronization.rs.rox.json`.
 
 ### Check the proof list with a Den script
 
@@ -353,10 +397,12 @@ contracts, place `//%` before `#[total]`, `requires` and `ensures` lines.
 The Rats tests expose those lines in a temporary Rust-dialect package
 and check that the function bodies stay unchanged. The tests require the
 specific proof failures for a wrong left-shift boundary, a skipped statement
-that affects control flow and a checker that accepts missing evidence.
+that affects control flow, a checker that accepts missing evidence, an
+unpaired delete and synchronization without an acquire.
 
 The library proof checks Rattle's generated obligations. The functional
-contracts cover the nine shared functions. The host CLI, libclang, files,
+contracts cover nine shared functions and six local lifetime and synchronization
+predicates. The host CLI, libclang, files,
 subprocesses, report handling and correspondence between Rust and C++
 semantics remain outside these proofs.
 

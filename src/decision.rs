@@ -8,10 +8,11 @@ use crate::{
 };
 use anyhow::{Result, bail, ensure};
 use lox::{
-    ir::{Expr, Function, Term},
+    evaluate,
+    ir::{Expr, Function, Term, ty},
     word,
 };
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 impl Circuit {
     fn any(&mut self, v: &[Id]) -> Id {
@@ -165,6 +166,7 @@ pub fn reduce(
     rule: &Rule,
     checks: &[Obligation],
     exit: Option<&Expr>,
+    known: Option<Vec<u64>>,
 ) -> Result<Reduction> {
     let safe = checks
         .iter()
@@ -208,30 +210,34 @@ pub fn reduce(
         bit = Expr::app(1, "choose", vec![guard.clone(), bit, Expr::lit(1, 1)]);
         claim = format!("Word.choose (Spec.valid {args}) ({claim}) Word.on");
     }
-    let typ = if identical {
-        format!(
-            "(Word.Same ({claim}) Word.on) × (Word.Same (Code.{name} {args}) (Spec.{name} {args}))"
-        )
-    } else {
-        format!("Word.Same ({claim}) Word.on")
-    };
-    let goals = format!(
-        "use lox.Code\nuse lox.Spec\nuse lox.Word\nfrom lox.Word use Bit, W8, W16, W32, W64\n\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → {typ}\n"
-    );
+    let sig = f
+        .inputs
+        .iter()
+        .map(|n| ty(*n))
+        .chain([ty(1)])
+        .collect::<Vec<_>>()
+        .join(" → ");
+    let proposition =
+        format!("abbrev pub decision_{name} : {sig}\ndecision_{name} {args} = {claim}\n");
+    let imports =
+        "use lox.Code\nuse lox.Spec\nuse lox.Word\nfrom lox.Word use Bit, W8, W16, W32, W64";
     let src = dir.join("src");
     fs::write(src.join("Code.antt"), word::circuit_model(&models))?;
-    fs::write(
-        src.join("Spec.antt"),
-        word::circuit_model(&rule.definitions),
-    )?;
-    fs::write(src.join("Goals.antt"), goals)?;
+    if !rule.definitions.is_empty() {
+        fs::write(
+            src.join("Spec.antt"),
+            word::circuit_model(&rule.definitions),
+        )?;
+    }
     let mut info = Reduction {
         nodes: 0,
         steps: 0,
         counterexample: None,
     };
-    let term = if trivial {
-        format!("  assumeBit (Spec.valid {args})")
+    let answer = if let Some(xs) = known {
+        Err(xs)
+    } else if trivial {
+        Ok(format!("  assumeBit (Spec.valid {args})"))
     } else {
         let mut circuit = Circuit::default();
         let [id] = circuit.bits(&bit)?[..] else {
@@ -240,14 +246,53 @@ pub fn reduce(
         let proof = circuit.certify(id, f.inputs.len())?;
         info.nodes = proof.nodes;
         info.steps = proof.steps;
-        match proof.answer {
-            Ok(script) => script,
-            Err(xs) => {
-                info.counterexample = Some(xs);
-                return Ok(info);
-            }
+        proof.answer
+    };
+    let term = match answer {
+        Ok(script) => script,
+        Err(xs) => {
+            ensure!(
+                xs.len() == f.inputs.len() && evaluate::run(&bit, &xs) == Some(0),
+                "the proposed witness does not falsify this obligation"
+            );
+            // Keep the exact same decision as in a universal proof. Close it
+            // with literals and ask both kernels to reduce it to false.
+            let mut used = BTreeSet::new();
+            let values = xs
+                .iter()
+                .zip(&f.inputs)
+                .map(|(x, w)| word::render(&Expr::lit(*w, *x), &mut used))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let used = used.into_iter().collect::<Vec<_>>().join(", ");
+            fs::write(
+                src.join("Goals.antt"),
+                format!(
+                    "{imports}, {used}\n\n{proposition}\nabbrev pub Goal_failure_{name} : Type 0\nGoal_failure_{name} = Word.Same (decision_{name} {values}) Word.off\n"
+                ),
+            )?;
+            fs::write(
+                src.join("Lib.antt"),
+                format!(
+                    "pub mod Word\npub mod Code\npub mod Spec\npub mod Goals\n\nchecked_failure_{name} : Goals.Goal_failure_{name}\nchecked_failure_{name} = Word.same\n"
+                ),
+            )?;
+            info.counterexample = Some(xs);
+            return Ok(info);
         }
     };
+    let same = format!("Word.Same (decision_{name} {args}) Word.on");
+    let typ = if identical {
+        format!("({same}) × (Word.Same (Code.{name} {args}) (Spec.{name} {args}))")
+    } else {
+        same
+    };
+    fs::write(
+        src.join("Goals.antt"),
+        format!(
+            "{imports}\n\n{proposition}\nabbrev pub Goal_{name} : Type 0\nGoal_{name} = {params} → {typ}\n"
+        ),
+    )?;
     let term = if identical {
         format!("  (\n{term}, same)")
     } else {

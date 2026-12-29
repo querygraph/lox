@@ -23,8 +23,8 @@ lox-test: $(filter $(PINNED_FTLC),$(FTLC))
 	FTLC="$(LOX_FTLC)" PLUPLU="$(LOX_ROOT)" cargo test --locked --test bridge -- --ignored --test-threads=1
 
 lox-features: $(filter $(PINNED_FTLC),$(FTLC))
-	cargo test --locked --bin lox closed_integer -- --ignored --test-threads=1
-	FTLC="$(LOX_FTLC)" cargo test --locked --test features --test claims --test integer -- --include-ignored --test-threads=1
+	cargo test --locked --bin lox closed_ -- --ignored --test-threads=1
+	FTLC="$(LOX_FTLC)" cargo test --locked --test features --test claims --test integer --test order -- --include-ignored --test-threads=1
 
 lox-interop: $(filter $(PINNED_FTLC),$(FTLC))
 	FTLC="$(LOX_FTLC)" LOX_TEST_ROX="$(LOX_ROX)" cargo test --locked --test bridge -- --ignored --exact rox_editor_verifies_the_current_buffer_and_recovers_after_repair

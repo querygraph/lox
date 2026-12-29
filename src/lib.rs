@@ -7,7 +7,9 @@ pub mod integer;
 pub mod ir;
 pub mod lifetime;
 pub mod ops;
+pub mod order;
 pub mod reverse;
+pub mod synchronization;
 pub mod word;
 
 pub use rats_flow as flow;
