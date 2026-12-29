@@ -168,8 +168,8 @@ impl<'a> Lower<'a, '_> {
         if matches!(bases, []) || matches!(bases,[base] if base.get_kind()==K::ThisExpr) {
             let current = self.stack.last().context("missing receiver")?;
             ensure!(
-                current.get_kind() == K::Method
-                    && !current.is_static_method()
+                (current.get_kind() == K::Constructor
+                    || current.get_kind() == K::Method && !current.is_static_method())
                     && member.get_semantic_parent() == current.get_semantic_parent(),
                 "member of a different object or base class"
             );
@@ -329,27 +329,28 @@ impl<'a> Lower<'a, '_> {
             "nontrivial base, union or destructor"
         );
         let fields = t.get_fields().context("missing fields")?;
-        let mut out = vec![];
-        let mut add = |field: Entity<'a>, value: Expr, sign: bool| -> Result<()> {
+        ensure!(fields.len() <= CAP, "too many fields in a local record");
+        let entry = |field: Entity<'a>, value: Expr, sign: bool| -> Result<(String, Expr)> {
             let name = field_name(field)?;
             let bits = width(field.get_type().context("unknown field type")?)?;
-            out.push((name, cast(bits, sign, value)));
-            Ok(())
+            Ok((name, cast(bits, sign, value)))
         };
-        match init.get_kind() {
+        let record = match init.get_kind() {
             K::InitListExpr => {
                 let members = init.get_children();
                 ensure!(
                     fields.len() == members.len(),
                     "aggregate requires every field explicitly"
                 );
+                let mut out = vec![];
                 for (field, x) in fields.into_iter().zip(members) {
-                    add(
+                    out.push(entry(
                         field,
                         self.expression(x, args)?,
                         x.get_type().is_some_and(signed),
-                    )?;
+                    )?);
                 }
+                Record::Local(out)
             }
             K::CallExpr => {
                 let ctor = init
@@ -360,7 +361,9 @@ impl<'a> Lower<'a, '_> {
                     ctor.get_kind() == K::Constructor
                         && ctor.get_semantic_parent() == Some(decl)
                         && ctor.is_in_main_file()
-                        && !ctor.is_variadic(),
+                        && !ctor.is_variadic()
+                        && !self.stack.contains(&ctor)
+                        && self.stack.len() < 32,
                     "unsupported constructor"
                 );
                 let inputs = ctor
@@ -389,20 +392,33 @@ impl<'a> Lower<'a, '_> {
                         && initializers.len() == 2 * fields.len(),
                     "expected a field-wise constructor"
                 );
+                // Evaluate actual arguments in the caller, then give the
+                // constructor its own receiver. Only earlier fields have
+                // values at the point of a member initializer.
+                let mut stack = self.stack.clone();
+                stack.push(ctor);
+                let mut frame = Lower {
+                    stack,
+                    inputs: self.inputs,
+                    budget: self.budget,
+                    path: self.path.clone(),
+                    object: Some(Record::Local(vec![])),
+                };
                 for (field, pair) in fields.into_iter().zip(initializers.chunks_exact(2)) {
                     ensure!(
                         pair[0].get_reference() == Some(field),
                         "initialize each field in declaration order"
                     );
-                    add(
-                        field,
-                        self.expression(pair[1], &bound)?,
-                        pair[1].get_type().is_some_and(signed),
-                    )?;
+                    let value = frame.expression(pair[1], &bound)?;
+                    let Some(Record::Local(out)) = &mut frame.object else {
+                        bail!("missing constructor receiver")
+                    };
+                    out.push(entry(field, value, pair[1].get_type().is_some_and(signed))?);
                 }
+                frame.object.context("missing constructed object")?
             }
             _ => bail!("unsupported record initialization"),
-        }
-        Ok(Data::Object(Record::Local(out)))
+        };
+        Ok(Data::Object(record))
     }
 }

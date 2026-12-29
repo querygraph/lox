@@ -874,3 +874,96 @@ unsigned indirect(unsigned *p) { return *p; }
     run(dir, &["coverage", "case.cpp", "--only", "missing"], 2);
     run(dir, &["coverage", "case.cpp", "--out", "scan"], 2);
 }
+
+#[test]
+#[ignore = "requires native FTLC and AnTT"]
+fn constructor_fields_belong_to_the_new_object() {
+    let code = r#"
+struct Frame {
+    unsigned val, cached;
+    Frame(unsigned x) : val(x), cached(val + 1u) {}
+    //@ returns x + 1u
+    unsigned make(unsigned x) const {
+        unsigned prior = val;
+        Frame copy(x);
+        return copy.cached;
+    }
+};
+//@ returns x + 1u
+unsigned make(unsigned x) { Frame temp(x); return temp.cached; }
+int main() {
+    Frame outer(8u);
+    return outer.make(3u) == 4u && make(3u) == 4u ? 0 : 1;
+}
+"#;
+    let tmp = tempfile::tempdir().unwrap();
+    group(tmp.path(), code, &["Frame::make", "make"]);
+    native(tmp.path());
+    let wrong = assess(
+        &code.replacen("returns x + 1u", "returns this->val + 1u", 1),
+        "Frame::make",
+        "refuted",
+    );
+    let args = wrong["example"]["inputs"].as_array().unwrap();
+    assert_ne!(args[0], args[1]);
+    let prior = assess(
+        &code.replace("val(x), cached(val + 1u)", "val(cached), cached(x)"),
+        "Frame::make",
+        "unknown",
+    );
+    assert!(
+        prior["message"]
+            .as_str()
+            .unwrap()
+            .contains("read before initialization"),
+        "{prior}"
+    );
+}
+
+#[test]
+#[ignore = "requires native FTLC and AnTT"]
+fn unique_owner_updates_respect_argument_evaluation_and_previous_storage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = include_str!("cpp/owner_updates.cpp");
+    group(
+        tmp.path(),
+        src,
+        &["reset_self", "replace", "self_move", "exchange"],
+    );
+    native(tmp.path());
+    for (name, old, new, message) in [
+        (
+            "replace",
+            "return *current;",
+            "return *previous;",
+            "after deallocation",
+        ),
+        (
+            "reset_self",
+            "p.reset(p.release());",
+            "p.reset(p.get());",
+            "after deallocation",
+        ),
+        (
+            "exchange",
+            "q = nullptr;\n    return *p;",
+            "q = nullptr;\n    return *q;",
+            "null pointer",
+        ),
+        (
+            "self_move",
+            "p = std::move(p);\n    return *p;",
+            "p.release();\n    return x;",
+            "must be released",
+        ),
+    ] {
+        let bad = assess(&src.replace(old, new), name, "refuted");
+        assert!(
+            bad["example"]["violated"]
+                .as_str()
+                .unwrap()
+                .contains(message),
+            "{bad}"
+        );
+    }
+}

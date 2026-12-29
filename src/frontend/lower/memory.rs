@@ -399,6 +399,25 @@ impl<'a> Lower<'a, '_> {
         self.pointer(p, frame)
     }
 
+    fn take_owner(&self, node: Entity<'a>, frame: &mut Bindings<'a>) -> Result<Address> {
+        let moved = data::peel(node)?;
+        ensure!(
+            moved.get_kind() == K::CallExpr
+                && moved
+                    .get_reference()
+                    .is_some_and(|f| sequence::standard_class(f, "move")),
+            "expected std::move of a unique_ptr"
+        );
+        let args = moved.get_arguments().context("move source")?;
+        let [src] = args[..] else { bail!("move arity") };
+        let i = frame.slot(src)?;
+        let Data::Unique(addr) = frame[i].1 else {
+            bail!("expected unique_ptr move")
+        };
+        frame[i].1 = Data::Unique(Address::Null);
+        Ok(addr)
+    }
+
     pub(super) fn pointer_local(
         &self,
         t: Type<'a>,
@@ -450,16 +469,7 @@ impl<'a> Lower<'a, '_> {
                     .get_reference()
                     .is_some_and(|f| sequence::standard_class(f, "move")) =>
                 {
-                    let moved = x.get_arguments().context("move source")?;
-                    let [src] = moved[..] else {
-                        bail!("move arity")
-                    };
-                    let i = frame.slot(src)?;
-                    let Data::Unique(addr) = frame[i].1 else {
-                        bail!("expected unique_ptr move")
-                    };
-                    frame[i].1 = Data::Unique(Address::Null);
-                    addr
+                    self.take_owner(*x, frame)?
                 }
                 [x] => self.pointer_value(*x, frame)?,
                 _ => bail!("custom unique_ptr construction"),
@@ -486,9 +496,47 @@ impl<'a> Lower<'a, '_> {
             );
             return Ok(true);
         }
+        if unique_call(node, "release") {
+            self.pointer_value(node, frame)?;
+            return Ok(true);
+        }
+        if unique_call(node, "swap") {
+            let i = frame.slot(unique_base(node)?)?;
+            let args = node.get_arguments().context("swap arguments")?;
+            let [other] = args[..] else {
+                bail!("swap arity")
+            };
+            let j = frame.slot(other)?;
+            let (Data::Unique(a), Data::Unique(b)) = (&frame[i].1, &frame[j].1) else {
+                bail!("expected two local owners")
+            };
+            let (a, b) = (*a, *b);
+            frame[i].1 = Data::Unique(b);
+            frame[j].1 = Data::Unique(a);
+            return Ok(true);
+        }
+        if unique_call(node, "operator=") {
+            let i = frame.slot(unique_base(node)?)?;
+            let rhs = *node.get_children().last().context("owner assignment")?;
+            let value = if data::peel(rhs)?.get_kind() == K::NullPtrLiteralExpr {
+                Address::Null
+            } else {
+                self.take_owner(rhs, frame)?
+            };
+            // Move assignment releases the source first, including on a
+            // self-move. Look up the destination only after that transfer.
+            let old = self.owner(node, frame)?;
+            frame[i].1 = Data::Unique(value);
+            self.release(
+                frame,
+                old,
+                false,
+                "assignment must release a live allocation",
+            );
+            return Ok(true);
+        }
         if unique_call(node, "reset") {
             let i = frame.slot(unique_base(node)?)?;
-            let old = self.owner(node, frame)?;
             let args = node.get_arguments().context("reset arguments")?;
             let new = match args.as_slice() {
                 [] => Address::Null,
@@ -496,6 +544,9 @@ impl<'a> Lower<'a, '_> {
                 [x] => self.pointer_value(*x, frame)?,
                 _ => bail!("reset expects a pointer"),
             };
+            // The argument may itself be p.release(). In that case p
+            // no longer owns the allocation when reset begins.
+            let old = self.owner(node, frame)?;
             frame[i].1 = Data::Unique(new);
             self.release(frame, old, false, "reset must release a live allocation");
             return Ok(true);

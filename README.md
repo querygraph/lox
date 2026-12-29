@@ -173,6 +173,9 @@ receiver is valid throughout the call.
 Const references bind initialized, stable values. A scalar, a field of a
 record and each element of a fixed array have distinct names in the model.
 Local aggregates and field-wise constructors must initialize all members.
+Each constructor reads the new object's already initialized fields in
+[declaration order](https://eel.is/c++draft/class.base.init). A read of
+a later field stops translation.
 For a dynamic subscript, use an inline contract and `lox assess`.
 
 ```cpp
@@ -282,7 +285,11 @@ Neither this model nor the native tests verify the SDK implementation.
 
 The [ownership examples](tests/cpp/ownership.cpp) exercise aliases,
 scalar and fixed-array allocation, moving a `std::unique_ptr`, release
-and automatic cleanup at return. Local addresses carry a generation so
+and automatic cleanup at return. The [owner update tests](tests/cpp/owner_updates.cpp)
+also cover [move assignment](https://eel.is/c++draft/unique.ptr.single.asgn),
+including self-move, and [reset and swap](https://eel.is/c++draft/unique.ptr.single.modifiers).
+For `p.reset(p.release())` the release has already emptied `p` by the
+time reset checks the previous owner. Local addresses carry a generation so
 an intervening scope cannot revive a reference. Heap identities survive
 pointer copies and scope changes. The caller must supply valid objects
 for reference parameters. Arbitrary pointer parameters, pointer arithmetic,
