@@ -485,8 +485,9 @@ formats in sync with the [adapter](editors/vscode/runner.ts).
 
 Run `make lox-interop ROX=/path/to/rox` with the CLI bundled in the combined
 Rox extension. It must read the full `lox-assessment-1` report as well as
-its portable verdicts. For each format the test requires Rox to report
-the lost function and rule, then no losses after repair.
+its portable verdicts. The tests cover a return value, a receiver update
+and a safety-only rule. For each format Rox must report the lost
+function and rule, then no losses after repair.
 
 The [volume example](editors/vscode/example/volume.cpp) checks the full
 cycle. Prove `limit`, change `return 100u;` to `return 99u;`, and verify

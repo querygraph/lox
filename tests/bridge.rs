@@ -98,7 +98,7 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
     let restored = check(&buffer, "restored", 0);
     assert_eq!(before["verdicts"], restored["verdicts"]);
     if let Some(rox) = env::var_os("LOX_TEST_ROX") {
-        check_rox_reports(dir, Path::new(&rox));
+        check_rox_reports(dir, Path::new(&rox), "limit");
     }
     for report in [before, restored] {
         let row = &report["functions"][0];
@@ -111,7 +111,7 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
     }
 }
 
-fn check_rox_reports(dir: &Path, rox: &Path) {
+fn check_rox_reports(dir: &Path, rox: &Path, function: &str) {
     for state in ["before", "edited", "restored"] {
         let folder = dir.join(state);
         let report: Value =
@@ -127,7 +127,7 @@ fn check_rox_reports(dir: &Path, rox: &Path) {
         let work = json_output(Command::new(rox).arg("work").arg(input("edited")), 0);
         assert_eq!(work["format"], "rox-work-1");
         assert_eq!(work["tool"], "lox");
-        assert_eq!(work["items"][0]["function"], "limit");
+        assert_eq!(work["items"][0]["function"], function);
         assert_eq!(work["items"][0]["verdict"], "refuted");
         if name == "report.json" {
             assert_eq!(work["scope"]["format"], "lox-assessment-1");
@@ -143,7 +143,7 @@ fn check_rox_reports(dir: &Path, rox: &Path) {
             assert_eq!(result["format"], "rox-compare-1");
             assert_eq!(result["tool"], "lox");
             assert_eq!(result["passed"], exit == 0);
-            // Rox counts both the function verdict and its one result rule.
+            // Each example has a function verdict and exactly one rule.
             assert_eq!(result["lost"], lost);
         }
     }
@@ -162,7 +162,41 @@ fn two_kernels_and_native_round_trip() {
         &["build", checkout.to_str().unwrap(), "--out", "checked"],
         0,
     );
-    assert_eq!(report["claims"].as_array().unwrap().len(), 43);
+    // Require a one-to-one match between the public exports selected by
+    // the inventory, translated functions and actual kernel claims.
+    let inventory = lox(d, &["coverage", checkout.to_str().unwrap()], 0);
+    assert_eq!(inventory["proof"], false);
+    assert_eq!(inventory["definitions"], report["coverage"]["definitions"]);
+    assert_eq!(
+        inventory["counts"]["word"],
+        report["coverage"]["word_candidates"]
+    );
+    let mut modeled = std::collections::BTreeSet::new();
+    for row in inventory["rows"].as_array().unwrap() {
+        if let Some(export) = row["profile_export"].as_str() {
+            assert_eq!(row["model"], "word", "{row}");
+            assert!(modeled.insert(export), "duplicate inventory entry {export}");
+        }
+    }
+    let functions = report["functions"].as_array().unwrap();
+    assert_eq!(modeled.len(), 43);
+    assert_eq!(functions.len(), modeled.len());
+    assert_eq!(
+        functions
+            .iter()
+            .map(|f| f["name"].as_str().unwrap())
+            .collect::<std::collections::BTreeSet<_>>(),
+        modeled
+    );
+    assert_eq!(
+        report["claims"],
+        serde_json::json!(
+            functions
+                .iter()
+                .map(|f| format!("lox.checked_{}", f["name"].as_str().unwrap()))
+                .collect::<Vec<_>>()
+        )
+    );
     assert_eq!(
         report["coverage"]["units"],
         report["units"].as_array().unwrap().len()
@@ -671,4 +705,79 @@ fn reader_links_round_trip_with_a_six_bit_mark() {
         row["witness_evidence"]["kernels"],
         serde_json::json!(["new", "proved"])
     );
+}
+
+#[test]
+#[ignore = "requires Rox, FTLC and both AnTT kernels"]
+fn rox_accepts_receiver_and_safety_only_assessments_in_both_formats() {
+    for (name, scope, source, old, new) in [
+        (
+            "Counter::advance",
+            "state_and_safety",
+            r#"struct Counter {
+    unsigned n;
+    //@ ensures this->n == old(this->n) + 1u
+    void advance() { ++n; }
+};"#,
+            "++n",
+            "--n",
+        ),
+        (
+            "shift",
+            "safety",
+            r#"//@ requires k < 32u
+//@ safe
+void shift(unsigned k) { unsigned value = 1u << k; }
+"#,
+            "<< k",
+            "<< (k+1u)",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let check = |s: &str, state: &str, code| {
+            fs::write(dir.join("case.cpp"), s).unwrap();
+            let full = lox(
+                dir,
+                &["assess", "case.cpp", "--only", name, "--out", state],
+                code,
+            );
+            let row = &full["functions"][0];
+            assert_eq!(row["scope"], scope);
+            assert_eq!(row["asked"].as_array().unwrap().len(), 1);
+            assert_eq!(row["id"], name);
+            assert_eq!(row["verdict"], full["verdicts"]["functions"][0]["verdict"]);
+            if code == 0 {
+                assert_eq!(row["verdict"], "proved");
+                assert_eq!(
+                    row["evidence"]["kernels"],
+                    serde_json::json!(["new", "proved"])
+                );
+            } else {
+                assert_eq!(row["verdict"], "refuted");
+                assert_eq!(
+                    row["witness_evidence"]["kernels"],
+                    serde_json::json!(["new", "proved"])
+                );
+                if scope == "state_and_safety" {
+                    assert!(row["example"]["after"]["this->n"].is_u64());
+                } else {
+                    assert_eq!(row["example"]["inputs"], serde_json::json!([31]));
+                }
+            }
+            full
+        };
+        let before = check(source, "before", 0);
+        let edited = check(&source.replace(old, new), "edited", 1);
+        let restored = check(source, "restored", 0);
+        assert_eq!(
+            before["functions"][0]["rule"]["digest"],
+            edited["functions"][0]["rule"]["digest"]
+        );
+        assert_ne!(before["source"], edited["source"]);
+        assert_eq!(before["verdicts"], restored["verdicts"]);
+        if let Some(rox) = env::var_os("LOX_TEST_ROX") {
+            check_rox_reports(dir, Path::new(&rox), name);
+        }
+    }
 }
