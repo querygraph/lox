@@ -3,7 +3,6 @@
 //! The decision diagram is only used to find a proof term or a witness.
 use crate::{
     circuit::{Circuit, Id, OFF, ON},
-    frontend::Obligation,
     rules::{Kind, Rule},
 };
 use anyhow::{Result, bail, ensure};
@@ -203,13 +202,10 @@ pub fn reduce(
     dir: &Path,
     f: &Function,
     rule: &Rule,
-    checks: &[Obligation],
+    safe: Expr,
     exit: Option<&Expr>,
     known: Option<Vec<u64>>,
 ) -> Result<Reduction> {
-    let safe = checks
-        .iter()
-        .fold(Expr::lit(1, 1), |ok, o| ok.both(o.condition.clone()));
     let args = word::params(f, false);
     let params = word::quantifiers(f);
     let name = &f.name;

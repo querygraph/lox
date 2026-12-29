@@ -175,7 +175,8 @@ fn closed_witness_and_universal_claim_reject_tampering() {
             definitions: vec![goal],
         };
         proof::project(dir.path(), std::slice::from_ref(&f), Some(&rule.spec), None).unwrap();
-        let reduction = super::decision::reduce(dir.path(), &f, &rule, &[], None, None).unwrap();
+        let reduction =
+            super::decision::reduce(dir.path(), &f, &rule, Expr::lit(1, 1), None, None).unwrap();
         let (suffix, before, after) = if failure {
             assert_eq!(reduction.counterexample, Some(vec![0]));
             (
@@ -197,5 +198,26 @@ fn closed_witness_and_universal_claim_reject_tampering() {
         assert!(err.is::<proof::Refused>(), "{err:#}");
         let log = fs::read_to_string(dir.path().join("kernels.log")).unwrap();
         assert!(log.contains("Lox: AnTT refused"), "{log}");
+    }
+}
+
+#[test]
+fn many_live_checks_keep_every_obligation_and_fit_on_the_stack() {
+    use super::frontend::Obligation;
+    assert_eq!(Obligation::conjunction(&[]), Expr::lit(1, 1));
+    let count = 16_385;
+    let checks = (0..count)
+        .map(|i| Obligation {
+            description: String::new(),
+            condition: Expr::arg(1, i),
+        })
+        .collect::<Vec<_>>();
+    let all = Obligation::conjunction(&checks);
+    let mut args = vec![1; count];
+    assert_eq!(evaluate::run(&all, &args), Some(1));
+    for i in [0, 1, count / 2, count - 2, count - 1] {
+        args[i] = 0;
+        assert_eq!(evaluate::run(&all, &args), Some(0));
+        args[i] = 1;
     }
 }

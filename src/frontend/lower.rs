@@ -89,6 +89,21 @@ pub struct Obligation {
     pub condition: Expr,
 }
 
+impl Obligation {
+    /// Keep the depth of the joint goal logarithmic. A loop can generate
+    /// thousands of live checks, even when its return value is a literal.
+    pub fn conjunction(checks: &[Self]) -> Expr {
+        match checks {
+            [] => Expr::lit(1, 1),
+            [only] => only.condition.clone(),
+            _ => {
+                let (a, b) = checks.split_at(checks.len() / 2);
+                Self::conjunction(a).both(Self::conjunction(b))
+            }
+        }
+    }
+}
+
 impl Translation {
     pub fn into_total(self) -> Result<Function> {
         ensure!(

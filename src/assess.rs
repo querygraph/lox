@@ -241,9 +241,7 @@ impl Assessment<'_> {
                 .push(json!("all evaluated operations are defined"));
         }
         let mut example = None;
-        let safe = checks
-            .iter()
-            .fold(Expr::lit(1, 1), |x, o| x.both(o.condition.clone()));
+        let safe = frontend::Obligation::conjunction(checks);
         if !checks.is_empty() {
             example = evaluate::witness(&f.inputs, &safe, &Expr::lit(1, 1), rule.guard.as_ref())
                 .map(|(xs, _, _)| xs);
@@ -265,14 +263,8 @@ impl Assessment<'_> {
             // Generate only the requested decision. A closed witness has
             // a different type from an authored universal proof.
             proof::base(dir, Some(&rule.spec))?;
-            match crate::decision::reduce(
-                dir,
-                f,
-                &rule,
-                checks,
-                target.exit.as_ref(),
-                example.take(),
-            ) {
+            match crate::decision::reduce(dir, f, &rule, safe, target.exit.as_ref(), example.take())
+            {
                 Ok(reduction) => {
                     report["decisions"] = json!({"nodes":reduction.nodes,"steps":reduction.steps});
                     example = reduction.counterexample;
