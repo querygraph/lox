@@ -53,16 +53,13 @@ impl<'a> Bindings<'a> {
         self.generations.push(self.serial);
         self.locals.push(pair);
     }
-    fn slot(&self, node: Entity<'a>) -> Result<usize> {
+    pub(super) fn slot(&self, node: Entity<'a>) -> Result<usize> {
         let base = data::peel(node)?;
-        ensure!(
-            base.get_kind() == K::DeclRefExpr,
-            "expected a local pointer"
-        );
+        ensure!(base.get_kind() == K::DeclRefExpr, "expected a named local");
         let decl = base.get_reference().context("missing declaration")?;
         self.iter()
             .rposition(|(d, _)| *d == decl)
-            .context("pointer outside the current frame")
+            .context("object outside the current frame")
     }
     fn address(&self, slot: usize) -> Address {
         Address::Stack(slot, self.generations[slot])

@@ -221,9 +221,9 @@ theorem, and its witnesses have an empty input list.
 
 ### Local state and loops
 
-Bodies may update automatic scalar values and local arrays, branch, return
-early and call supported, nonrecursive functions in the same translation
-unit. For `for`, `while` and `do`, Lox follows `break` and `continue` and
+Bodies may update automatic scalar values, fields of initialized local
+records and elements of local arrays. They can branch, return early and
+call supported, nonrecursive functions in the same translation unit. For `for`, `while` and `do`, Lox follows `break` and `continue` and
 proves the exit condition at the unrolling limit. An unproved bound leaves
 the rule open. To cover the full input range, supply a loop invariant and an
 unsigned measure on a function containing one scalar `for` or `while` loop.
@@ -276,6 +276,10 @@ Lox recognizes canonical system declarations, then uses library summaries.
 The summaries assume successful allocations and normal return. They cover
 scalar `std::array`, `std::span` and `std::vector` reads, size and emptiness,
 and pushes, pops and clearing on an initially empty local vector.
+The [update cases](tests/cpp/updates.cpp) cover assignment, compound
+assignment and increments on live elements of local arrays and vectors
+via `[]`, `at`, `front` and `back`. An out-of-range `at` violates the
+normal-return requirement. A write through a span is unsupported.
 Fixed extents are 1–64 elements. Dynamic sequences expose the length and
 first eight positions. Each read must be in a live position and inside that
 prefix. Failure to prove the prefix suffices leaves the claim open.

@@ -247,6 +247,49 @@ fn call(node: Entity<'_>) -> Result<Option<(Entity<'_>, String, Vec<Entity<'_>>)
 }
 
 impl<'a> Lower<'a, '_> {
+    fn sequence_index(
+        &self,
+        name: &str,
+        values: &[Entity<'a>],
+        len: Expr,
+        args: &Bindings<'a>,
+    ) -> Result<Expr> {
+        let mut index = match (name, values) {
+            ("operator[]" | "at", [i]) => self.expression(*i, args)?,
+            ("front", []) => Expr::lit(64, 0),
+            ("back", []) => binary("-", 64, len, Expr::lit(64, 1)).map_err(anyhow::Error::msg)?,
+            _ => bail!("expected a sequence element"),
+        };
+        ensure!(index.bits == 64, "expected a 64-bit size_type");
+        if let Some(k) = evaluate::run(&index, &[]) {
+            index = Expr::lit(64, k);
+        }
+        Ok(index)
+    }
+
+    pub(super) fn sequence_target<'b>(
+        &self,
+        node: Entity<'a>,
+        args: &'b mut Bindings<'a>,
+    ) -> Result<Option<(&'b mut [Expr], Expr)>> {
+        let Some((base, name, values)) = call(node)? else {
+            return Ok(None);
+        };
+        let slot = args.slot(base)?;
+        let (decl, Data::Sequence(s)) = &args[slot] else {
+            bail!("expected a local sequence")
+        };
+        ensure!(
+            decl.get_kind() == K::VarDecl && s.local && !s.view() && s.length.is_none(),
+            "only local array and vector element writes"
+        );
+        let index = self.sequence_index(&name, &values, s.size(), args)?;
+        let Data::Sequence(s) = &mut args[slot].1 else {
+            unreachable!()
+        };
+        Ok(Some((&mut s.items, index)))
+    }
+
     pub(super) fn standard_read(
         &self,
         node: Entity<'a>,
@@ -264,17 +307,7 @@ impl<'a> Lower<'a, '_> {
             ("size", []) => len,
             ("empty", []) => binary("==", 1, len, Expr::lit(64, 0)).map_err(anyhow::Error::msg)?,
             ("operator[]" | "at" | "front" | "back", _) => {
-                let mut index = match (name.as_str(), values.as_slice()) {
-                    ("operator[]" | "at", [i]) => self.expression(*i, args)?,
-                    ("front", []) => Expr::lit(64, 0),
-                    ("back", []) => binary("-", 64, len.clone(), Expr::lit(64, 1))
-                        .map_err(anyhow::Error::msg)?,
-                    _ => bail!("sequence arity"),
-                };
-                ensure!(index.bits == 64, "expected a 64-bit size_type");
-                if let Some(k) = evaluate::run(&index, &[]) {
-                    index = Expr::lit(64, k);
-                }
+                let index = self.sequence_index(&name, &values, len.clone(), args)?;
                 let ok = binary("<", 1, index.clone(), len).map_err(anyhow::Error::msg)?;
                 if s.length.is_some() {
                     self.require(ok, "subscript must be below the live element count");

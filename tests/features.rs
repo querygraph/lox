@@ -967,3 +967,49 @@ fn unique_owner_updates_respect_argument_evaluation_and_previous_storage() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires native FTLC and AnTT"]
+fn updates_apply_to_local_members_and_live_sequence_elements() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = include_str!("cpp/updates.cpp");
+    group(tmp.path(), source, &["change", "add_at", "append"]);
+    native(tmp.path());
+    let changed = assess(
+        &source.replace("++p.second;", "++p.first;"),
+        "change",
+        "refuted",
+    );
+    assert_ne!(changed["example"]["result"], changed["example"]["expected"]);
+    for (target, old, new, reason) in [
+        ("add_at", "i < 2u", "i <= 2u", "0..2"),
+        ("append", "--data[1];", "--data[2];", "0..2"),
+        (
+            "append",
+            "data.front() += 2u;",
+            "data.clear(); data.front() += 2u;",
+            "write an empty",
+        ),
+    ] {
+        let bad = assess(&source.replace(old, new), target, "refuted");
+        assert!(
+            bad["example"]["violated"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{bad}"
+        );
+    }
+    let unsupported = assess(
+        "#include <span>\n//@ returns x\nunsigned put(std::span<unsigned,2> a,unsigned x){a[0]=x;return a[0];}",
+        "put",
+        "unknown",
+    );
+    assert!(
+        unsupported["message"]
+            .as_str()
+            .unwrap()
+            .contains("only local"),
+        "{unsupported}"
+    );
+}

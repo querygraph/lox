@@ -178,7 +178,15 @@ impl<'a> Lower<'a, '_> {
         let [base] = bases else {
             bail!("unsupported object expression")
         };
-        let t = peel(*base)?
+        Self::check_owner(member, *base)?;
+        let Data::Object(record) = lookup(*base, args)? else {
+            bail!("expected an object")
+        };
+        Ok(record.clone())
+    }
+
+    fn check_owner(member: Entity<'a>, base: Entity<'a>) -> Result<()> {
+        let t = peel(base)?
             .get_type()
             .context("object type")?
             .get_canonical_type();
@@ -191,10 +199,31 @@ impl<'a> Lower<'a, '_> {
                         .map(|d| d.get_canonical_entity()),
             "expected a direct record member"
         );
-        let Data::Object(record) = lookup(*base, args)? else {
-            bail!("expected an object")
+        Ok(())
+    }
+
+    pub(super) fn field_target<'b>(
+        &self,
+        node: Entity<'a>,
+        args: &'b mut Bindings<'a>,
+    ) -> Result<&'b mut Expr> {
+        let [base] = node.get_children()[..] else {
+            bail!("only local record writes")
         };
-        Ok(record.clone())
+        let field = node.get_reference().context("unresolved field")?;
+        let name = field_name(field)?;
+        Self::check_owner(field, base)?;
+        let slot = args.slot(base)?;
+        let (decl, record) = &mut args[slot];
+        ensure!(decl.get_kind() == K::VarDecl, "only local record writes");
+        let Data::Object(Record::Local(fields)) = record else {
+            bail!("only initialized local records can be updated")
+        };
+        fields
+            .iter_mut()
+            .find(|(n, _)| n == &name)
+            .map(|(_, v)| v)
+            .context("write before initialization")
     }
 
     pub(super) fn read_field(
@@ -297,6 +326,15 @@ impl<'a> Lower<'a, '_> {
             xs.resize(n, Expr::lit(bits, 0));
             return Ok(Data::Array(xs));
         }
+        // libclang includes non-type template arguments such as the N in
+        // std::array<T, N> among the declaration's expression children.
+        // The standard summaries validate the final initializer's shape.
+        if t.get_kind() == TypeKind::Record
+            && let Some(&init) = values.last()
+            && let Some(value) = self.standard_local(t, init, args)?
+        {
+            return Ok(Data::Sequence(value));
+        }
         let [init] = values[..] else {
             bail!("expected one initializer")
         };
@@ -304,9 +342,6 @@ impl<'a> Lower<'a, '_> {
             return Ok(pointer);
         }
         if t.get_kind() == TypeKind::Record {
-            if let Some(value) = self.standard_local(t, init, args)? {
-                return Ok(Data::Sequence(value));
-            }
             return self.record(t, init, args);
         }
         let bits = width(t)?;

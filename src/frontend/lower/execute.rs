@@ -173,6 +173,22 @@ impl<'a> Lower<'a, '_> {
             check_size(&v)?;
             Ok(constant(v))
         };
+        if index.is_none() && base.get_kind() == K::MemberRefExpr {
+            let field = self.field_target(base, args)?;
+            *field = update(field)?;
+            return Ok(());
+        }
+        if index.is_none()
+            && base.get_kind() == K::CallExpr
+            && let Some((xs, i)) = self.sequence_target(base, args)?
+        {
+            if xs.is_empty() {
+                self.require(Expr::lit(1, 0), "cannot write an empty sequence");
+                return Ok(());
+            }
+            let old = self.element(xs, i.clone())?;
+            return self.store_items(xs, Some(i), update(&old)?);
+        }
         let direct = if base.get_kind() == K::DeclRefExpr {
             let decl = base.get_reference().context("unknown assignment target")?;
             let pos = args
