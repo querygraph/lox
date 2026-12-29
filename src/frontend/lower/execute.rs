@@ -130,39 +130,22 @@ impl<'a> Lower<'a, '_> {
             _ => bail!("unsupported update"),
         };
         let lhs = data::peel(lhs)?;
-        let (base, index) = match lhs.get_kind() {
-            K::DeclRefExpr => (lhs, None),
-            K::ArraySubscriptExpr => {
-                let [b, i] = lhs.get_children()[..] else {
-                    bail!("unknown subscript")
-                };
-                (data::peel(b)?, Some(self.expression(i, args)?))
-            }
-            _ => bail!("only local updates"),
+        let (base, index) = if lhs.get_kind() == K::ArraySubscriptExpr {
+            let [b, i] = lhs.get_children()[..] else {
+                bail!("unknown subscript")
+            };
+            (data::peel(b)?, Some(self.expression(i, args)?))
+        } else {
+            (lhs, None)
         };
-        ensure!(
-            base.get_kind() == K::DeclRefExpr,
-            "expected a local binding"
-        );
-        let decl = base.get_reference().context("unknown assignment target")?;
-        let t = decl
+        let ty = lhs
             .get_type()
             .context("assignment type")?
             .get_canonical_type();
         ensure!(
-            !t.is_const_qualified()
-                && !t.is_volatile_qualified()
-                && !matches!(
-                    t.get_kind(),
-                    TypeKind::LValueReference | TypeKind::RValueReference
-                ),
-            "write through reference or qualified object"
+            !ty.is_volatile_qualified() && !ty.is_const_qualified(),
+            "write to qualified object"
         );
-        let (_, slot) = args
-            .iter_mut()
-            .rev()
-            .find(|(k, _)| *k == decl)
-            .context("write outside the local frame")?;
         let update = |old: &Expr| -> Result<Expr> {
             let v = if op.is_empty() {
                 ensure!(old.bits == rhs.bits, "unsupported assignment conversion");
@@ -190,22 +173,53 @@ impl<'a> Lower<'a, '_> {
             check_size(&v)?;
             Ok(constant(v))
         };
-        match (slot, index) {
-            (Data::Scalar(x), None) => *x = update(x)?,
-            (Data::Array(xs), Some(idx)) => {
-                let i = self.index(idx, xs.len())?;
-                let old = self.element(xs, i.clone())?;
-                let v = update(&old)?;
-                for (k, x) in xs.iter_mut().enumerate() {
-                    let eq = constant(
-                        binary("==", 1, i.clone(), Expr::lit(i.bits, k as u64))
-                            .map_err(anyhow::Error::msg)?,
-                    );
-                    *x = Expr::branch(eq, v.clone(), x.clone());
-                    check_size(x)?;
+        let direct = if base.get_kind() == K::DeclRefExpr {
+            let decl = base.get_reference().context("unknown assignment target")?;
+            let pos = args
+                .iter()
+                .rposition(|(k, _)| *k == decl)
+                .context("write outside the local frame")?;
+            match (&mut args[pos].1, &index) {
+                (Data::Scalar(v), None) => {
+                    *v = update(v)?;
+                    return Ok(());
                 }
+                (Data::Array(xs), Some(i)) => {
+                    let old = self.element(xs, i.clone())?;
+                    return self.store_items(xs, index, update(&old)?);
+                }
+                (Data::Reference(a), None) | (Data::Raw(a), Some(_)) => Some(*a),
+                _ => bail!("unsupported assignment target"),
             }
-            _ => bail!("unsupported lvalue"),
+        } else {
+            None
+        };
+        let addr = match direct {
+            Some(a) => a,
+            None => self.address_of(base, args)?,
+        };
+        let old = self.read_address(args, addr, index.clone(), width(ty)?)?;
+        self.store_address(args, addr, index, update(&old)?)
+    }
+
+    pub(super) fn store_items(
+        &self,
+        xs: &mut [Expr],
+        index: Option<Expr>,
+        value: Expr,
+    ) -> Result<()> {
+        if let Some(idx) = index {
+            let i = self.index(idx, xs.len())?;
+            for (k, x) in xs.iter_mut().enumerate() {
+                let eq = constant(
+                    binary("==", 1, i.clone(), Expr::lit(i.bits, k as u64))
+                        .map_err(anyhow::Error::msg)?,
+                );
+                *x = Expr::branch(eq, value.clone(), x.clone());
+                check_size(x)?;
+            }
+        } else {
+            xs[0] = value;
         }
         Ok(())
     }
@@ -255,11 +269,11 @@ impl<'a> Lower<'a, '_> {
                     return Ok(Expr::lit(1, 1));
                 }
                 Task::Leave(n) => {
-                    bindings.truncate(n);
+                    self.leave(&mut bindings, n);
                     continue;
                 }
                 Task::Latch(mut c) => {
-                    bindings.truncate(c.base);
+                    self.leave(&mut bindings, c.base);
                     c.count += 1;
                     tasks.push(Task::Test(c));
                     if let Some(step) = c.step {
@@ -289,6 +303,9 @@ impl<'a> Lower<'a, '_> {
                 }
                 Task::Do(s) => s,
             };
+            if self.memory_statement(stmt, &mut bindings)? {
+                continue;
+            }
             let children = stmt.get_children();
             match stmt.get_kind() {
                 K::NullStmt => (),
@@ -296,7 +313,7 @@ impl<'a> Lower<'a, '_> {
                 K::DeclStmt => {
                     for item in children {
                         local(item)?;
-                        let value = self.initialize(item, &bindings)?;
+                        let value = self.initialize(item, &mut bindings)?;
                         if let Data::Scalar(x) = &value {
                             check_size(x)?;
                         }
@@ -313,6 +330,7 @@ impl<'a> Lower<'a, '_> {
                     };
                     let result = self.expression(x, &bindings)?;
                     check_size(&result)?;
+                    self.finish(&mut bindings);
                     return Ok(result);
                 }
                 K::IfStmt => {
@@ -341,7 +359,7 @@ impl<'a> Lower<'a, '_> {
                             ensure!(init.get_kind() == K::DeclStmt, "expected for variable");
                             for item in init.get_children() {
                                 local(item)?;
-                                let v = self.initialize(item, &bindings)?;
+                                let v = self.initialize(item, &mut bindings)?;
                                 bindings.push((item, v));
                             }
                             (*test, Some(*step), *body)
@@ -383,7 +401,7 @@ impl<'a> Lower<'a, '_> {
                     let Task::Latch(c) = tasks[i] else {
                         unreachable!()
                     };
-                    bindings.truncate(c.base);
+                    self.leave(&mut bindings, c.base);
                     tasks.truncate(i + usize::from(stmt.get_kind() == K::ContinueStmt));
                 }
                 K::BinaryOperator | K::CompoundAssignOperator | K::UnaryOperator => {

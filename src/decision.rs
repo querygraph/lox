@@ -66,6 +66,14 @@ impl Circuit {
                     "xor" => a.iter().zip(b()).map(|(&x, &y)| self.xor(x, y)).collect(),
                     "inv" => a.iter().map(|&x| self.inv(x)).collect(),
                     "nz" => vec![self.any(a)],
+                    "validAccess" | "validDelete" => {
+                        let left = self.and(a[0], b()[0]);
+                        vec![self.and(left, vs[2][0])]
+                    }
+                    "afterDelete" => {
+                        let keep = self.inv(b()[0]);
+                        vec![self.and(a[0], keep)]
+                    }
                     "eq" => {
                         let delta = a
                             .iter()

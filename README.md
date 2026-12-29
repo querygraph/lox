@@ -228,6 +228,25 @@ first eight positions. Each read must be in a live position and inside that
 prefix. Failure to prove the prefix suffices leaves the claim open.
 Neither this model nor the native tests verify the SDK implementation.
 
+### Ownership and lifetime
+
+The [ownership examples](tests/cpp/ownership.cpp) exercise aliases,
+scalar and fixed-array allocation, moving a `std::unique_ptr`, release
+and automatic cleanup at return. Local addresses carry a generation so
+an intervening scope cannot revive a reference. Heap identities survive
+pointer copies and scope changes. The caller must supply valid objects
+for reference parameters. Arbitrary pointer parameters, pointer arithmetic,
+custom deleters and exceptions are outside this model.
+
+The frontend emits [lifetime](https://eel.is/c++draft/basic.life) and
+[delete](https://eel.is/c++draft/expr.delete) checks. It models the
+[standard unique owner](https://eel.is/c++draft/unique.ptr.single.dtor)
+with the default deleter and assumes ordinary successful allocation.
+Lox also asks that every local allocation be released on every return.
+This last requirement is a resource policy. Leaking storage alone does
+not imply C++ undefined behavior. See the [Rats predicates](src/lifetime.rs)
+and their [AnTT definitions](src/Word.antt).
+
 In a project build, `definitions.json` lists each definition and its first
 translation error in `word_error`. A null error means the reader can model
 the body. Check `report.json` for the selected claims and kernel results.

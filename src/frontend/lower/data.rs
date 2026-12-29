@@ -15,6 +15,9 @@ pub(super) enum Record {
 #[derive(Clone)]
 pub(super) enum Data {
     Scalar(Expr),
+    Raw(Address),
+    Unique(Address),
+    Reference(Address),
     Object(Record),
     Array(Vec<Expr>),
     Sequence(sequence::Sequence),
@@ -132,6 +135,7 @@ impl Data {
         let t = canonical(t)?;
         let ok = match self {
             Self::Scalar(x) => x.bits == width(t)?,
+            Self::Raw(_) | Self::Unique(_) | Self::Reference(_) => false,
             Self::Array(xs) => {
                 t.get_kind() == TypeKind::ConstantArray && array_type(t)? == (xs.len(), xs[0].bits)
             }
@@ -159,7 +163,7 @@ impl<'a> Lower<'a, '_> {
         &self,
         member: Entity<'a>,
         bases: &[Entity<'a>],
-        args: &[(Entity<'a>, Data)],
+        args: &Bindings<'a>,
     ) -> Result<Record> {
         if matches!(bases, []) || matches!(bases,[base] if base.get_kind()==K::ThisExpr) {
             let current = self.stack.last().context("missing receiver")?;
@@ -197,7 +201,7 @@ impl<'a> Lower<'a, '_> {
         &self,
         field: Entity<'a>,
         bases: &[Entity<'a>],
-        args: &[(Entity<'a>, Data)],
+        args: &Bindings<'a>,
         bits: u8,
     ) -> Result<Expr> {
         let record = self.receiver(field, bases, args)?;
@@ -220,7 +224,7 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
-    pub(super) fn argument(&self, e: Entity<'a>, args: &[(Entity<'a>, Data)]) -> Result<Data> {
+    pub(super) fn argument(&self, e: Entity<'a>, args: &Bindings<'a>) -> Result<Data> {
         let t = e.get_type().context("argument type")?.get_canonical_type();
         if matches!(t.get_kind(), TypeKind::ConstantArray | TypeKind::Record) {
             return Ok(lookup(e, args)?.clone());
@@ -266,7 +270,7 @@ impl<'a> Lower<'a, '_> {
         Ok(out)
     }
 
-    pub(super) fn initialize(&self, item: Entity<'a>, args: &[(Entity<'a>, Data)]) -> Result<Data> {
+    pub(super) fn initialize(&self, item: Entity<'a>, args: &mut Bindings<'a>) -> Result<Data> {
         let t = item.get_type().context("local type")?.get_canonical_type();
         ensure!(!t.is_volatile_qualified(), "volatile local");
         let values = item
@@ -296,6 +300,9 @@ impl<'a> Lower<'a, '_> {
         let [init] = values[..] else {
             bail!("expected one initializer")
         };
+        if let Some(pointer) = self.pointer_local(t, init, args)? {
+            return Ok(pointer);
+        }
         if t.get_kind() == TypeKind::Record {
             if let Some(value) = self.standard_local(t, init, args)? {
                 return Ok(Data::Sequence(value));
@@ -308,7 +315,7 @@ impl<'a> Lower<'a, '_> {
         Ok(Data::Scalar(value))
     }
 
-    fn record(&self, t: Type<'a>, init: Entity<'a>, args: &[(Entity<'a>, Data)]) -> Result<Data> {
+    fn record(&self, t: Type<'a>, init: Entity<'a>, args: &Bindings<'a>) -> Result<Data> {
         let decl = t
             .get_declaration()
             .and_then(|d| d.get_definition())
@@ -363,7 +370,7 @@ impl<'a> Lower<'a, '_> {
                     .get_arguments()
                     .context("missing constructor arguments")?;
                 ensure!(inputs.len() == values.len(), "constructor arity");
-                let mut bound = Vec::new();
+                let mut bound = Bindings::default();
                 for (arg, value) in inputs.into_iter().zip(values) {
                     let x = self.argument(value, args)?;
                     x.matches(arg.get_type().context("argument type")?)?;

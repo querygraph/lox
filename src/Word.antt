@@ -31,6 +31,17 @@ cmp1 x y rest = choose x (choose y rest off) (choose y on rest)
 abbrev pub eq1 : Bit → Bit → Bit
 eq1 x y = inv1 (xor1 x y)
 
+-- The frontend chooses object identities and emits these checks on
+-- the path of each access, release and scope exit.
+abbrev pub validAccess : Bit → Bit → Bit → Bit
+validAccess present live generation = and1 (and1 present live) generation
+
+abbrev pub validDelete : Bit → Bit → Bit → Bit
+validDelete dynamic live paired = and1 (and1 dynamic live) paired
+
+abbrev pub afterDelete : Bit → Bit → Bit
+afterDelete live deleted = and1 live (inv1 deleted)
+
 abbrev pub mux1 : Bit → Bit → Bit → Bit
 mux1 c x y = choose c x y
 

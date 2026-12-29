@@ -58,7 +58,8 @@ mod sequence;
 use data::{Data, Record};
 pub use sequence::StandardParam;
 pub use sequence::instance;
-type Bindings<'a> = Vec<(Entity<'a>, Data)>;
+mod memory;
+use memory::{Address, Bindings};
 
 /// Paths are identities in the C++ source. Two occurrences of the same
 /// path must refer to the same entry value, even in an inlined callee.
@@ -169,7 +170,7 @@ impl<'a> Lower<'a, '_> {
         Ok(result.value)
     }
 
-    fn expression(&self, node: Entity<'a>, args: &[(Entity<'a>, Data)]) -> Result<Expr> {
+    fn expression(&self, node: Entity<'a>, args: &Bindings<'a>) -> Result<Expr> {
         let budget = self.budget.get();
         ensure!(budget > 0, "word expression is too large");
         self.budget.set(budget - 1);
@@ -216,6 +217,9 @@ impl<'a> Lower<'a, '_> {
                 self.read_field(field, bases, args, n)
             }
             (K::ArraySubscriptExpr, [array, index]) => {
+                if let Data::Raw(addr) = data::lookup(*array, args)? {
+                    return self.read_address(args, *addr, Some(read(index)?), n);
+                }
                 let Data::Array(xs) = data::lookup(*array, args)? else {
                     bail!("expected an array with known bound")
                 };
@@ -239,6 +243,9 @@ impl<'a> Lower<'a, '_> {
             }
             (K::DeclRefExpr, _) => {
                 let r = node.get_reference().context("unresolved reference")?;
+                if let Some((_, Data::Reference(a))) = args.iter().rev().find(|(a, _)| *a == r) {
+                    return self.read_address(args, *a, None, n);
+                }
                 if let Some((_, Data::Scalar(x))) = args.iter().rev().find(|(a, _)| *a == r) {
                     ensure!(x.bits == n, "inconsistent binding");
                     return Ok(x.clone());
@@ -269,7 +276,7 @@ impl<'a> Lower<'a, '_> {
                         return Ok(cast(
                             n,
                             value.get_type().is_some_and(signed),
-                            self.expression(*value, &[])?,
+                            self.expression(*value, &Bindings::default())?,
                         ));
                     }
                 }
@@ -288,11 +295,30 @@ impl<'a> Lower<'a, '_> {
                     kind != K::UnexposedExpr || node.get_range() == x.get_range(),
                     "unrecognized conversion"
                 );
+                if n == 1
+                    && x.get_type()
+                        .is_some_and(|t| t.get_canonical_type().get_kind() == TypeKind::Pointer)
+                {
+                    let addr = self.pointer(*x, args)?;
+                    return Ok(Expr::lit(1, u64::from(addr != Address::Null)));
+                }
                 Ok(cast(n, x.get_type().is_some_and(signed), read(x)?))
             }
             (K::InitListExpr, []) => Ok(Expr::lit(n, 0)),
             (K::BinaryOperator, [x, y]) => {
                 let op = execute::operator(node, *x, *y)?;
+                if matches!(op.as_str(), "==" | "!=")
+                    && x.get_type()
+                        .is_some_and(|t| t.get_canonical_type().get_kind() == TypeKind::Pointer)
+                {
+                    let x = self.pointer(*x, args)?;
+                    let y = self.pointer(*y, args)?;
+                    ensure!(
+                        x == Address::Null || y == Address::Null,
+                        "only null comparisons on pointers"
+                    );
+                    return Ok(Expr::lit(1, u64::from((x == y) == (op == "=="))));
+                }
                 let lhs = read(x)?;
                 let rhs = match op.as_str() {
                     "&&" => self.under(lhs.clone()).expression(*y, args)?,
@@ -307,6 +333,10 @@ impl<'a> Lower<'a, '_> {
                     .first()
                     .context("empty unary expression")?
                     .get_spelling();
+                if op == "*" {
+                    let addr = self.pointer(*x, args)?;
+                    return self.read_address(args, addr, None, n);
+                }
                 let a = read(x)?;
                 if op == "-" && a.bits == n && word(n) {
                     return self.operation("-", n, Expr::lit(n, 0), a, signed(t));
@@ -331,6 +361,9 @@ impl<'a> Lower<'a, '_> {
                 Ok(Expr::app(n, "choose", vec![c, x, y]))
             }
             (K::CallExpr, [callee, ..]) => {
+                if let Some(value) = self.unique_read(node, args, n)? {
+                    return Ok(value);
+                }
                 if let Some(value) = self.standard_read(node, args, n)? {
                     return Ok(value);
                 }

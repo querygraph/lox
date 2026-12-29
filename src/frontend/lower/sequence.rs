@@ -250,7 +250,7 @@ impl<'a> Lower<'a, '_> {
     pub(super) fn standard_read(
         &self,
         node: Entity<'a>,
-        args: &[(Entity<'a>, Data)],
+        args: &Bindings<'a>,
         n: u8,
     ) -> Result<Option<Expr>> {
         let Some((base, name, values)) = call(node)? else {
@@ -299,7 +299,7 @@ impl<'a> Lower<'a, '_> {
         &self,
         t: Type<'a>,
         init: Entity<'a>,
-        args: &[(Entity<'a>, Data)],
+        args: &Bindings<'a>,
     ) -> Result<Option<Sequence>> {
         let Some(s) = shape(t)? else { return Ok(None) };
         let mut items = vec![];

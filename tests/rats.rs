@@ -13,6 +13,81 @@ const RATTLE: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
 const CRATES: [&str; 3] = ["flow", "layout", "script"];
 const PACKAGES: [&str; 4] = ["lox_core", "rats_layout", "rats_flow", "rats_script"];
 
+/// Prove the actual Rust bodies with direct Rattle annotations. A deliberately
+/// faulty transition has to fail the named goal on the same offline worker.
+fn local_contracts(source: &str, good: &str, bad: &str, goal: &str) -> Result<()> {
+    let mut text = String::from("#![dialect(Rust)]\n");
+    for line in source.lines() {
+        if let Some(clause) = line.strip_prefix("//% ") {
+            ensure!(
+                clause == "#[total]" || clause.starts_with("ensures "),
+                "unexpected direct rule"
+            );
+            text.push_str(clause);
+        } else {
+            text.push_str(line);
+        }
+        text.push('\n');
+    }
+    ensure!(
+        text.matches(good).count() == 1,
+        "missing unique mutation site"
+    );
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::create_dir(root.join("proofs"))?;
+    fs::write(
+        root.join("proofs/Lib.antt"),
+        include_str!("../proofs/Lib.antt"),
+    )?;
+    fs::create_dir(root.join("src"))?;
+    fs::write(
+        root.join("rat.toml"),
+        "[package]\nname = \"lox_laws\"\nversion = \"0.1.0\"\n[dependencies]\n",
+    )?;
+    for (src, expect) in [(text.clone(), true), (text.replacen(good, bad, 1), false)] {
+        fs::write(root.join("src/lib.rt"), src)?;
+        let run = Command::new("rat")
+            .current_dir(root)
+            .args(["--offline", "prove", "--json"])
+            .output()?;
+        let report: Value = serde_json::from_slice(&run.stdout)
+            .with_context(|| String::from_utf8_lossy(&run.stderr).into_owned())?;
+        let package = &report["packages"][0];
+        ensure!(
+            report["rattle"] == RATTLE
+                && report["packages"]
+                    .as_array()
+                    .is_some_and(|xs| xs.len() == 1)
+                && package["name"] == "lox_laws"
+                && run.status.success() == expect
+                && package["proved"] == expect,
+            "{report}"
+        );
+        if !expect {
+            let log = package["log"].as_str().context("missing refusal")?;
+            ensure!(
+                log.contains(&format!("from Rattle.lox_laws.crate.needs use {goal}-goal"))
+                    && (log.contains("the goal does not follow.")
+                        || log.contains("has goals that its tactic doesn't prove")),
+                "mutation did not fail the intended rule {goal}: {log}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Rat with offline Rattle"]
+fn lifetime_laws() -> Result<()> {
+    local_contracts(
+        include_str!("../src/lifetime.rs"),
+        "dynamic && live && paired\n}",
+        "dynamic && live\n}",
+        "valid_delete-returns-clause-exact",
+    )
+}
+
 fn output(cmd: &mut Command) -> Result<Vec<u8>> {
     let result = cmd.output().with_context(|| format!("running {cmd:?}"))?;
     ensure!(
@@ -260,6 +335,7 @@ fn rox() -> Result<()> {
         "flow.rs.rox.json",
         "layout.rs.rox.json",
         "script.rs.rox.json",
+        "lifetime.rs.rox.json",
     ];
     with_rats(
         |rats, target| {
@@ -269,6 +345,12 @@ fn rox() -> Result<()> {
                 checker.args(["--crate", &format!("crates/{name}"), "--out"]);
                 run(checker.arg(target.join(report)))?;
             }
+            let mut checker = cargo(rats, target, "run");
+            checker.args(["--quiet", "--bin", "check-rox", "--"]);
+            checker.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lifetime.rs"));
+            run(checker
+                .arg("--out")
+                .arg(target.join("lifetime.rs.rox.json")))?;
             Ok(())
         },
         &reports,

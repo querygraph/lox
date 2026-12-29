@@ -368,21 +368,7 @@ fn standard_sequence_laws_and_live_elements() {
             .to_string()
             .contains("allocations")
     );
-    let ft = std::env::var("FTLC").unwrap();
-    let client = tmp.path().join("native");
-    let build = Command::new(ft)
-        .args(["-std=c++23", "-O3"])
-        .arg(tmp.path().join("case.cpp"))
-        .arg("-o")
-        .arg(&client)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    assert!(Command::new(&client).status().unwrap().success());
+    native(tmp.path());
     let oob = assess(&source.replace("i < 4u", "i <= 4u"), "view", "refuted");
     assert!(oob["message"].as_str().unwrap().contains("0..4"));
     let empty = assess(
@@ -393,4 +379,95 @@ fn standard_sequence_laws_and_live_elements() {
     assert!(empty["message"].as_str().unwrap().contains("empty vector"));
     let extra = assess(&source.replace(" && i < 8u", ""), "prefix", "open");
     assert!(extra["message"].as_str().unwrap().contains("prefix"));
+}
+
+fn native(path: &Path) {
+    let ft = std::env::var("FTLC").unwrap();
+    let client = path.join("native");
+    let build = Command::new(ft)
+        .args(["-std=c++23", "-O3"])
+        .arg(path.join("case.cpp"))
+        .arg("-o")
+        .arg(&client)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(Command::new(&client).status().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires native FTLC and AnTT"]
+fn liveness_follows_aliases_release_move_and_early_returns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = include_str!("cpp/ownership.cpp");
+    let data = group(tmp.path(), src, &["alias", "two", "transfer", "give_back"]);
+    native(tmp.path());
+    for r in data["functions"].as_array().unwrap() {
+        assert!(r["safety"].to_string().contains("released before return"));
+        let code = tmp
+            .path()
+            .join("check")
+            .join(r["project"].as_str().unwrap())
+            .join("src/Code.antt");
+        let text = fs::read_to_string(code).unwrap();
+        assert!(
+            text.contains("validAccess")
+                && text.contains("validDelete")
+                && text.contains("afterDelete")
+        );
+    }
+    for (name, before, after, cause) in [
+        (
+            "alias",
+            "delete p;",
+            "delete p; delete q;",
+            "delete must match",
+        ),
+        ("alias", "delete p;", "", "released before return"),
+        ("two", "delete[] p;", "delete p;", "array form"),
+        (
+            "transfer",
+            "return *observation;",
+            "return *old;",
+            "null pointer",
+        ),
+        (
+            "transfer",
+            "return *observation;",
+            "current.reset(); return *observation;",
+            "after deallocation",
+        ),
+        (
+            "give_back",
+            "return result;",
+            "return *q;",
+            "after deallocation",
+        ),
+    ] {
+        let changed = if name == "give_back" {
+            src.replace("delete q;\n    return result;", "delete q;\n    return *q;")
+        } else {
+            src.replace(before, after)
+        };
+        let failed = assess(&changed, name, "refuted");
+        assert!(
+            failed["example"]["violated"]
+                .as_str()
+                .unwrap()
+                .contains(cause),
+            "{failed}"
+        );
+    }
+    let stale = "//@ returns x\nunsigned f(unsigned x) { const unsigned *p=nullptr; { unsigned n=x; p=&n; } { unsigned n=x; return *p;} }";
+    let r = assess(stale, "f", "refuted");
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap()
+            .contains("lifetime of a local")
+    );
 }

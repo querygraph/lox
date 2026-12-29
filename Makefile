@@ -31,6 +31,7 @@ lox-interop: $(filter $(PINNED_FTLC),$(FTLC))
 
 lox-prove:
 	cargo test --locked --test rats -- --ignored --nocapture prove
+	cargo test --locked --test rats -- --ignored --nocapture --test-threads=1 _laws
 
 lox-rattle: lox-prove
 	cargo test --locked --test rats -- --ignored --nocapture compatibility

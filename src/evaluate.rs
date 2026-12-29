@@ -14,6 +14,17 @@ pub fn run(e: &Expr, args: &[u64]) -> Option<u64> {
             let b = || run(xs.get(1)?, args);
             match op.trim_end_matches(|c: char| c.is_ascii_digit()) {
                 "choose" => run(xs.get(if a != 0 { 1 } else { 2 })?, args)?,
+                "validAccess" => u64::from(crate::lifetime::valid_access(
+                    a != 0,
+                    b()? != 0,
+                    run(xs.get(2)?, args)? != 0,
+                )),
+                "validDelete" => u64::from(crate::lifetime::valid_delete(
+                    a != 0,
+                    b()? != 0,
+                    run(xs.get(2)?, args)? != 0,
+                )),
+                "afterDelete" => u64::from(crate::lifetime::after_delete(a != 0, b()? != 0)),
                 "or" => a | b()?,
                 "and" => a & b()?,
                 "xor" => a ^ b()?,

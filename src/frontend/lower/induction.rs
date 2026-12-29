@@ -190,7 +190,7 @@ impl Plan {
             "induction state escaped its scope"
         );
         let mut xs = vec![];
-        for (name, (decl, v)) in self.slots.iter().zip(bindings) {
+        for (name, (decl, v)) in self.slots.iter().zip(bindings.iter()) {
             ensure!(
                 decl.get_name().as_ref() == Some(name),
                 "changed induction slot"

@@ -5,6 +5,7 @@
 pub mod evaluate;
 pub mod integer;
 pub mod ir;
+pub mod lifetime;
 pub mod ops;
 pub mod reverse;
 pub mod word;
