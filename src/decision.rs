@@ -41,6 +41,50 @@ impl Circuit {
             .collect()
     }
 
+    fn less(&mut self, a: &[Id], b: &[Id]) -> Id {
+        let mut rest = OFF;
+        for (&x, &y) in a.iter().zip(b) {
+            let low = self.sel(y, rest, ON);
+            let high = self.sel(y, OFF, rest);
+            rest = self.sel(x, low, high);
+        }
+        rest
+    }
+
+    // Match productN_M's balanced tree of shifted partial products. A gate
+    // is discarded only when the selector is definitionally on or off.
+    fn product(&mut self, a: &[Id], b: &[Id]) -> Vec<Id> {
+        if let [y] = b {
+            return a.iter().map(|&x| self.sel(*y, OFF, x)).collect();
+        }
+        let half = b.len() / 2;
+        let lo = self.product(a, &b[..half]);
+        let mut hi = self.product(a, &b[half..]);
+        hi.rotate_right(half);
+        hi[..half].fill(OFF);
+        self.sum(&lo, &hi, false)
+    }
+
+    // Consume the dividend from most to least significant bit. The
+    // restoring divider is total as a word circuit. C++ has an additional
+    // nonzero and signed representability obligation at every live use.
+    fn divide(&mut self, a: &[Id], b: &[Id], remainder: bool) -> Vec<Id> {
+        let mut r = vec![OFF; a.len()];
+        let mut q = vec![OFF; a.len()];
+        for (i, &bit) in a.iter().enumerate().rev() {
+            r.rotate_right(1);
+            r[0] = self.or(OFF, bit);
+            let small = self.less(&r, b);
+            let diff = self.sum(&r, b, true);
+            for (x, d) in r.iter_mut().zip(diff) {
+                *x = self.sel(small, d, *x);
+            }
+            let take = self.inv(small);
+            q[i] = self.or(OFF, take);
+        }
+        if remainder { r } else { q }
+    }
+
     fn bits(&mut self, x: &Expr) -> Result<Vec<Id>> {
         ensure!(self.size() < 150_000, "circuit exceeds budget");
         let width = usize::from(x.bits);
@@ -84,15 +128,10 @@ impl Circuit {
                         let diff = self.any(&delta);
                         vec![self.inv(diff)]
                     }
-                    "lt" => {
-                        let mut rest = OFF;
-                        for (&x, &y) in a.iter().zip(b()) {
-                            let low = self.sel(y, rest, ON);
-                            let high = self.sel(y, OFF, rest);
-                            rest = self.sel(x, low, high);
-                        }
-                        vec![rest]
-                    }
+                    "lt" => vec![self.less(a, b())],
+                    "mul" => self.product(a, b()),
+                    "udiv" => self.divide(a, b(), false),
+                    "urem" => self.divide(a, b(), true),
                     "add" => self.sum(a, b(), false),
                     "sub" => self.sum(a, b(), true),
                     "msb" => vec![a[a.len() - 1]],
@@ -312,4 +351,48 @@ pub fn reduce(
         ),
     )?;
     Ok(info)
+}
+
+#[test]
+fn restoring_and_multiplication_circuits_match_native_integers() {
+    for width in [8, 32, 64] {
+        let mut c = Circuit::default();
+        let a = c.input(0, width);
+        let b = c.input(1, width);
+        let product = c.product(&a, &b);
+        let quotient = c.divide(&a, &b, false);
+        let remainder = c.divide(&a, &b, true);
+        let mask = lox::ir::mask(width);
+        let cases = if width == 8 {
+            (0..=mask).collect()
+        } else {
+            vec![
+                0,
+                1,
+                2,
+                3,
+                7,
+                71,
+                mask / 2,
+                mask / 2 + 1,
+                mask / 2 + 2,
+                mask - 1,
+                mask,
+                0x9f58714465d283fb & mask,
+            ]
+        };
+        for &x in &cases {
+            for &y in &cases {
+                let values = c.simulate(&[x, y]);
+                let value = |word: &[Id]| {
+                    word.iter()
+                        .enumerate()
+                        .fold(0u64, |v, (i, &id)| v | (u64::from(values[id]) << i))
+                };
+                assert_eq!(value(&product), x.wrapping_mul(y) & mask);
+                assert_eq!(value(&quotient), x.checked_div(y).unwrap_or(mask));
+                assert_eq!(value(&remainder), x.checked_rem(y).unwrap_or(x));
+            }
+        }
+    }
 }

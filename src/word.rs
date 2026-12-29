@@ -210,7 +210,7 @@ pub fn library() -> String {
             &format!("reduce{n}"),
             &format!("{t} → {t} → {t} → {pair}"),
             " y q r",
-            &format!("choose (lt{n} r y) (q, r) (or{n} q (bit{n} on), sub{n} r y)"),
+            &format!("(or{n} q (bit{n} (inv1 (lt{n} r y))), mux{n} (lt{n} r y) r (sub{n} r y))"),
         );
         def(
             &format!("consume{n}_1"),
@@ -241,7 +241,7 @@ pub fn library() -> String {
             &format!("product{n}_1"),
             &format!("{t} → Bit → {t}"),
             " x y",
-            &format!("choose y x zero{n}"),
+            &format!("mux{n} y x zero{n}"),
         );
         let mut m = 2;
         while m <= n {

@@ -51,6 +51,14 @@ include the following examples.
 | `Reader::most_lets`, `Reader::most_crefs` | Compute file-size budgets with integer division |
 | `mix64`, `hash2`, `hash3`, `hstep`, `hfin` | Match the word recurrences used for table lookups |
 
+The [live tests](tests/bridge.rs) include PluPlu's actual `store.h` in a
+small client and prove two composition laws in addition to the 36
+individual claims. Every 32-bit offset satisfies
+`row_at(row_number(x)) + x % 3 == x`. In the other direction
+`row_number(row_at(i)) == i` holds for every `i <= 1431655765`.
+Extending the domain by just one index produces a checked counterexample.
+At `1431655766`, the unsigned product wraps to 2 and the result is 0.
+
 The reference implementation is named `ref_pair_key` in AnTT. The
 claims cover selected helpers. The remaining functions, concurrent access,
 memory management and Lean kernel correctness are outside the claims.
@@ -220,7 +228,10 @@ increment fails at the maximum input. Unsigned addition wraps.
 
 Lox declines ambiguous overloads, writes through references, indirect
 calls and recursion. A proof can stay open when the decision diagram
-exceeds its budget. A successful sample run never closes a claim.
+exceeds its budget. The decision procedure handles multiplication via
+shifted partial products and division via a restoring divider. It shares
+subexpressions in the AnTT proof and uses a finite search budget.
+A successful sample run never closes a claim.
 
 ### Concrete templates and standard sequences
 

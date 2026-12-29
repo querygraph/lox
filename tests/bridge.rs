@@ -299,3 +299,81 @@ fn unsupported_and_ambiguous_code() {
     lox(d, &["build", "unsupported.antt", "--out", "no"], 2);
     assert!(!d.join("no").exists());
 }
+
+#[test]
+#[ignore = "requires PluPlu, FTLC and both kernels"]
+fn real_row_addressing_recovers_offsets_and_detects_the_first_wrapping_index() {
+    let header = PathBuf::from(env::var_os("PLUPLU").unwrap())
+        .join("src/store.h")
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // Exercise both functions from PluPlu itself. Only the client and its
+    // contracts are generated in the private test directory.
+    let source = format!("#include \"{}\"\n", header.display())
+        + r#"
+//@ returns x
+u32 offset(u32 x) { return row_at(row_number(x)) + x % 3u; }
+//@ requires i <= 1431655765u
+//@ returns i
+u32 inverse(u32 i) { return row_number(row_at(i)); }
+int main() {
+    if (offset(0xffffffffu) != 0xffffffffu) return 1;
+    if (inverse(1431655765u) != 1431655765u) return 2;
+    return inverse(1431655766u) == 0u ? 0 : 3;
+}
+"#;
+    let client = dir.join("address.cpp");
+    fs::write(&client, &source).unwrap();
+    let report = lox(
+        dir,
+        &[
+            "assess",
+            "address.cpp",
+            "--only",
+            "offset",
+            "--only",
+            "inverse",
+            "--out",
+            "good",
+        ],
+        0,
+    );
+    assert!(report["inputs"][header.to_str().unwrap()].is_string());
+    let rows = report["functions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["verdict"], "proved");
+        assert!(row["decisions"]["steps"].as_u64().unwrap() > 0);
+        assert_eq!(
+            row["evidence"]["kernels"],
+            serde_json::json!(["new", "proved"])
+        );
+    }
+    let native = dir.join("address");
+    let status = ftlc()
+        .args(["-std=c++23", "-O3"])
+        .arg(&client)
+        .arg("-o")
+        .arg(&native)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(Command::new(native).status().unwrap().success());
+
+    fs::write(client, source.replacen("1431655765u", "1431655766u", 1)).unwrap();
+    let bad = lox(
+        dir,
+        &["assess", "address.cpp", "--only", "inverse", "--out", "bad"],
+        1,
+    );
+    let row = &bad["functions"][0];
+    assert_eq!(row["verdict"], "refuted");
+    assert_eq!(row["example"]["inputs"], serde_json::json!([1431655766]));
+    assert_eq!(row["example"]["result"], 0);
+    assert_eq!(
+        row["witness_evidence"]["kernels"],
+        serde_json::json!(["new", "proved"])
+    );
+}

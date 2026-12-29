@@ -137,8 +137,22 @@ impl Circuit {
                 ),
                 Gate::Select(args) => {
                     let [p, q, s] = args.map(gate_proof);
+                    let [c, l, h] = args.map(|i| match i {
+                        OFF | ON => term(i),
+                        _ => match self.gates[i - 2] {
+                            Gate::Input(input) => input.name(),
+                            Gate::Select(_) => format!("g{i}"),
+                        },
+                    });
                     let (result, step) = out.reduce(args.map(|j| ids[j]))?;
-                    (result, format!("progress {p} {q} {s} {step}"))
+                    // Give AnTT a name for every original gate as well as
+                    // its reduced diagram node. Inferring these arguments
+                    // inlines an entire circuit at every later gate.
+                    writeln!(&mut out.script, "  let g{n} = sel {c} {l} {h} in")?;
+                    (
+                        result,
+                        format!("progress {{c = {c}}} {{l = {l}}} {{h = {h}}} {p} {q} {s} {step}"),
+                    )
                 }
             };
             ids[n] = id;
@@ -208,7 +222,7 @@ impl Diagram {
     fn bind(&mut self, name: &str, rhs: &str) -> Result<()> {
         self.bindings += 1;
         ensure!(
-            self.bindings <= 12_000,
+            self.bindings <= 48_000 && self.script.len() <= 8 * 1024 * 1024,
             "the decision diagram exceeded the proof budget"
         );
         writeln!(&mut self.script, "  let {name} = {rhs} in")?;
@@ -336,5 +350,21 @@ fn diagrams_match_exhaustive_four_bit_tables() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Circuit {
+    /// Execute gates directly, bypassing diagram construction and proof search.
+    pub fn simulate(&self, args: &[u64]) -> Vec<bool> {
+        let mut values = vec![false, true];
+        values.reserve(self.gates.len());
+        for gate in &self.gates {
+            values.push(match *gate {
+                Gate::Input(input) => args[input.arg as usize] & (1 << input.bit) != 0,
+                Gate::Select([b, l, h]) => values[if values[b] { h } else { l }],
+            });
+        }
+        values
     }
 }
