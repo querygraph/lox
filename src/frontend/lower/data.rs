@@ -278,6 +278,9 @@ impl<'a> Lower<'a, '_> {
 
     pub(super) fn argument(&self, e: Entity<'a>, args: &Bindings<'a>) -> Result<Data> {
         let t = e.get_type().context("argument type")?.get_canonical_type();
+        if let Some(seq) = self.list_argument(e, args)? {
+            return Ok(Data::Sequence(seq));
+        }
         if matches!(t.get_kind(), TypeKind::ConstantArray | TypeKind::Record) {
             return Ok(lookup(e, args)?.clone());
         }

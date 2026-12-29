@@ -18,12 +18,45 @@ struct Cycle<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct Each<'a> {
+    item: Entity<'a>,
+    body: Entity<'a>,
+    source: usize,
+    base: usize,
+    index: usize,
+}
+
+impl Each<'_> {
+    fn element(&self, bindings: &Bindings) -> Result<(Expr, Option<(Expr, bool)>)> {
+        let (storage, value) = &bindings[self.source];
+        match value {
+            Data::Array(xs) => {
+                let t = data::canonical(storage.get_type().context("missing range type")?)?;
+                let sign = signed(t.get_element_type().context("expected scalar range")?);
+                Ok((
+                    Expr::lit(1, u64::from(self.index < xs.len())),
+                    xs.get(self.index).cloned().map(|x| (x, sign)),
+                ))
+            }
+            Data::Sequence(s) => {
+                let more = binary("<", 1, Expr::lit(64, self.index as u64), s.size())
+                    .map_err(anyhow::Error::msg)?;
+                Ok((more, s.item(self.index)))
+            }
+            _ => bail!("expected a named array or standard sequence"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Task<'a> {
     FinishStep,
     Do(Entity<'a>),
     Leave(usize),
     Test(Cycle<'a>),
     Latch(Cycle<'a>),
+    Range(Each<'a>),
+    Visit(Each<'a>),
 }
 
 pub(super) fn operator(node: Entity, x: Entity, y: Entity) -> Result<String> {
@@ -269,6 +302,38 @@ impl<'a> Lower<'a, '_> {
         Ok(result)
     }
 
+    // For a guarded scalar assignment only one slot can change. Join it
+    // here instead of replicating the entire remaining loop on both arms.
+    // The right-hand side's safety checks still belong to the taken arm.
+    fn join_assignment(
+        &self,
+        test: &Expr,
+        stmt: Entity<'a>,
+        bindings: &mut Bindings<'a>,
+    ) -> Result<bool> {
+        if stmt.get_kind() != K::BinaryOperator {
+            return Ok(false);
+        }
+        let [lhs, rhs] = stmt.get_children()[..] else {
+            return Ok(false);
+        };
+        if lhs.get_kind() != K::DeclRefExpr || operator(stmt, lhs, rhs)? != "=" {
+            return Ok(false);
+        }
+        let slot = bindings.slot(lhs)?;
+        let Data::Scalar(old) = &bindings[slot].1 else {
+            return Ok(false);
+        };
+        let old = old.clone();
+        self.under(test.clone()).write(stmt, bindings)?;
+        let Data::Scalar(new) = &mut bindings[slot].1 else {
+            unreachable!()
+        };
+        *new = Expr::branch(test.clone(), new.clone(), old);
+        check_size(new)?;
+        Ok(true)
+    }
+
     fn execute(
         &self,
         mut tasks: Vec<Task<'a>>,
@@ -286,6 +351,40 @@ impl<'a> Lower<'a, '_> {
                 }
                 Task::Leave(n) => {
                     self.leave(&mut bindings, n);
+                    continue;
+                }
+                Task::Range(c) => {
+                    self.leave(&mut bindings, c.base);
+                    let (more, element) = c.element(&bindings)?;
+                    if evaluate::run(&more, &[]) == Some(0) {
+                        continue;
+                    }
+                    if element.is_none() {
+                        self.require(
+                            more.not_bit(),
+                            "dynamic sequence read exceeds the observed prefix",
+                        );
+                        continue;
+                    }
+                    if evaluate::run(&more, &[]) == Some(1) {
+                        tasks.push(Task::Visit(c));
+                        continue;
+                    }
+                    let mut yes = tasks.clone();
+                    yes.push(Task::Visit(c));
+                    return self.fork(more, yes, tasks, bindings, depth);
+                }
+                Task::Visit(mut c) => {
+                    let (value, sign) = c.element(&bindings)?.1.context("missing range element")?;
+                    let bits = width(
+                        c.item
+                            .get_type()
+                            .context("missing iteration variable type")?,
+                    )?;
+                    bindings.push((c.item, Data::Scalar(cast(bits, sign, value))));
+                    c.index += 1;
+                    tasks.push(Task::Range(c));
+                    tasks.push(Task::Do(c.body));
                     continue;
                 }
                 Task::Latch(mut c) => {
@@ -317,7 +416,9 @@ impl<'a> Lower<'a, '_> {
                     schedule(&mut yes, c);
                     return self.fork(test, yes, tasks, bindings, depth);
                 }
-                Task::Do(s) => s,
+                // Clang wraps calls that bind a prvalue argument in a cleanup
+                // expression. Only look through a single same-span wrapper.
+                Task::Do(s) => data::peel(s)?,
             };
             if self.memory_statement(stmt, &mut bindings)? {
                 continue;
@@ -325,7 +426,15 @@ impl<'a> Lower<'a, '_> {
             let children = stmt.get_children();
             match stmt.get_kind() {
                 K::NullStmt => (),
-                K::CallExpr => self.standard_update(stmt, &mut bindings)?,
+                K::CallExpr => {
+                    let slot = self.standard_update(stmt, &mut bindings)?;
+                    ensure!(
+                        !tasks
+                            .iter()
+                            .any(|t| matches!(t,Task::Range(r) if r.source == slot)),
+                        "structural change to a vector during iteration"
+                    );
+                }
                 K::DeclStmt => {
                     for item in children {
                         local(item)?;
@@ -360,17 +469,49 @@ impl<'a> Lower<'a, '_> {
                     );
                     let test = self.expression(children[0], &bindings)?;
                     ensure!(test.bits == 1, "non-Boolean condition");
+                    let known = evaluate::run(&test, &[]);
+                    if known.is_none()
+                        && children.len() == 2
+                        && self.join_assignment(&test, children[1], &mut bindings)?
+                    {
+                        continue;
+                    }
                     tasks.push(Task::Leave(bindings.len()));
                     let mut yes = tasks.clone();
                     yes.push(Task::Do(children[1]));
                     if let Some(no) = children.get(2) {
                         tasks.push(Task::Do(*no));
                     }
-                    match evaluate::run(&test, &[]) {
+                    match known {
                         Some(1) => tasks = yes,
                         Some(0) => (),
                         _ => return self.fork(test, yes, tasks, bindings, depth),
                     }
+                }
+                K::ForRangeStmt => {
+                    let [item, range, body] = children[..] else {
+                        bail!("expected a range-based for without an initializer statement")
+                    };
+                    local(item)?;
+                    ensure!(
+                        width(item.get_type().context("missing iteration type")?).is_ok(),
+                        "range iteration requires a scalar value, not a reference"
+                    );
+                    tasks.push(Task::Leave(bindings.len()));
+                    let source = if let Some(seq) = self.list_argument(range, &bindings)? {
+                        let position = bindings.len();
+                        bindings.push((range, Data::Sequence(seq)));
+                        position
+                    } else {
+                        bindings.slot(range)?
+                    };
+                    tasks.push(Task::Range(Each {
+                        item,
+                        body,
+                        source,
+                        base: bindings.len(),
+                        index: 0,
+                    }));
                 }
                 K::ForStmt | K::WhileStmt | K::DoStmt => {
                     tasks.push(Task::Leave(bindings.len()));
@@ -416,12 +557,14 @@ impl<'a> Lower<'a, '_> {
                 K::BreakStmt | K::ContinueStmt => {
                     let i = tasks
                         .iter()
-                        .rposition(|t| matches!(t, Task::Latch(_)))
+                        .rposition(|t| matches!(t, Task::Latch(_) | Task::Range(_)))
                         .context("jump outside a loop")?;
-                    let Task::Latch(c) = tasks[i] else {
-                        unreachable!()
+                    let base = match tasks[i] {
+                        Task::Latch(c) => c.base,
+                        Task::Range(c) => c.base,
+                        _ => unreachable!(),
                     };
-                    self.leave(&mut bindings, c.base);
+                    self.leave(&mut bindings, base);
                     tasks.truncate(i + usize::from(stmt.get_kind() == K::ContinueStmt));
                 }
                 K::BinaryOperator | K::CompoundAssignOperator | K::UnaryOperator => {

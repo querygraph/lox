@@ -781,3 +781,93 @@ void shift(unsigned k) { unsigned value = 1u << k; }
         }
     }
 }
+
+#[test]
+#[ignore = "requires PluPlu, native FTLC and both AnTT kernels"]
+fn order_maximum_reduces_initializer_lists_and_checks_the_live_prefix() {
+    let order = PathBuf::from(env::var_os("PLUPLU").unwrap())
+        .join("src/order.cpp")
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let client = include_str!("cpp/maximum.cpp");
+    let source = format!("#include \"{}\"\n{client}", order.display());
+    fs::write(dir.join("calls.cpp"), &source).unwrap();
+
+    let names = ["max_zero", "max_one", "max_two", "max_three", "max_seven"];
+    let mut args = vec!["assess", "calls.cpp", "--out", "calls"];
+    for name in names {
+        args.extend(["--only", name]);
+    }
+    let report = lox(dir, &args, 0);
+    let rows = report["functions"].as_array().unwrap();
+    assert_eq!(rows.len(), names.len());
+    for name in names {
+        let row = rows.iter().find(|r| r["id"] == name).unwrap();
+        assert_eq!(row["verdict"], "proved");
+        assert_eq!(
+            row["evidence"]["kernels"],
+            serde_json::json!(["new", "proved"])
+        );
+    }
+
+    // Replace the last input in the *caller*. A distinguishing assignment
+    // must put c strictly above both a and b, even when they are equal.
+    let broken = source.replace("max_of({a, b, c})", "max_of({a, b, a})");
+    assert_ne!(broken, source);
+    fs::write(dir.join("calls.cpp"), broken).unwrap();
+    let bad = lox(dir, &["assess", "calls.cpp", "--only", "max_three"], 1);
+    let row = &bad["functions"][0];
+    assert_eq!(row["verdict"], "refuted");
+    let values = row["example"]["inputs"].as_array().unwrap();
+    let [a, b, c] = values.as_slice() else {
+        panic!("wrong input arity")
+    };
+    let max_ab = a.as_u64().unwrap().max(b.as_u64().unwrap());
+    assert!(c.as_u64().unwrap() > max_ab);
+    assert_eq!(row["example"]["result"], max_ab);
+    assert_eq!(&row["example"]["expected"], c);
+    assert_eq!(
+        row["witness_evidence"]["kernels"],
+        serde_json::json!(["new", "proved"])
+    );
+
+    // Isolate only the live definition to avoid linking the full application.
+    let live = fs::read_to_string(order).unwrap();
+    let start = live.find("static u32 max_of(").unwrap();
+    let end = start + live[start..].find("\n}").unwrap() + 2;
+    let body = &live[start..end];
+    let native = format!(
+        "#include <initializer_list>\nusing u32 = unsigned;\n//@ requires xs.size() <= 8u\n//@ safe\n{body}\n{client}"
+    );
+    fs::write(dir.join("native.cpp"), &native).unwrap();
+    assert!(
+        ftlc()
+            .current_dir(dir)
+            .args(["-std=c++23", "-O3", "native.cpp", "-o", "check"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(Command::new(dir.join("check")).status().unwrap().success());
+
+    let safety = ["assess", "native.cpp", "--only", "max_of"];
+    let proved = lox(dir, &safety, 0);
+    let r = &proved["functions"][0];
+    assert_eq!(r["scope"], "safety");
+    assert_eq!(r["verdict"], "proved");
+    assert_eq!(
+        r["evidence"]["kernels"],
+        serde_json::json!(["new", "proved"])
+    );
+    fs::write(dir.join("native.cpp"), native.replace("<= 8u", "<= 9u")).unwrap();
+    let limit = lox(dir, &safety, 1);
+    let r = &limit["functions"][0];
+    assert_eq!(r["verdict"], "open");
+    assert_eq!(r["bound_example"]["inputs"][0], 9);
+    assert_eq!(
+        r["witness_evidence"]["kernels"],
+        serde_json::json!(["new", "proved"])
+    );
+}

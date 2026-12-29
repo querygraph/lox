@@ -16,7 +16,13 @@ fn changes<'a>(s: Entity<'a>, writes: &mut Vec<Entity<'a>>) -> Result<()> {
     ensure!(
         !matches!(
             s.get_kind(),
-            K::ForStmt | K::DoStmt | K::WhileStmt | K::ReturnStmt | K::ContinueStmt | K::BreakStmt
+            K::ForStmt
+                | K::ForRangeStmt
+                | K::DoStmt
+                | K::WhileStmt
+                | K::ReturnStmt
+                | K::ContinueStmt
+                | K::BreakStmt
         ),
         "one inductive loop with a single back edge is supported"
     );

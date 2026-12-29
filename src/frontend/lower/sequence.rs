@@ -86,7 +86,7 @@ fn shape(t: Type<'_>) -> Result<Option<Shape>> {
     let Some(d) = t.get_declaration() else {
         return Ok(None);
     };
-    let Some(family) = ["array", "span", "vector"]
+    let Some(family) = ["array", "span", "vector", "initializer_list"]
         .into_iter()
         .find(|name| standard_class(d, name))
     else {
@@ -95,6 +95,17 @@ fn shape(t: Type<'_>) -> Result<Option<Shape>> {
     let args = d
         .get_template_arguments()
         .context("expected a specialized standard container")?;
+    if family == "initializer_list" {
+        let [Arg::Type(elem)] = args[..] else {
+            bail!("unsupported initializer_list specialization")
+        };
+        return Ok(Some(Shape {
+            family,
+            extent: None,
+            bits: width(elem)?,
+            signed: signed(elem),
+        }));
+    }
     let [Arg::Type(elem), extent] = args.as_slice() else {
         bail!("unexpected sequence arguments")
     };
@@ -139,13 +150,16 @@ pub(super) struct Sequence {
 }
 
 impl Sequence {
+    pub(super) fn item(&self, i: usize) -> Option<(Expr, bool)> {
+        self.items.get(i).cloned().map(|x| (x, self.shape.signed))
+    }
     pub(super) fn matches(&self, t: Type) -> Result<bool> {
         Ok(shape(t)?.as_ref() == Some(&self.shape))
     }
     pub(super) fn view(&self) -> bool {
-        self.shape.family == "span"
+        matches!(self.shape.family, "span" | "initializer_list")
     }
-    fn size(&self) -> Expr {
+    pub(super) fn size(&self) -> Expr {
         self.length
             .clone()
             .unwrap_or_else(|| Expr::lit(64, self.items.len() as u64))
@@ -217,7 +231,7 @@ fn call(node: Entity<'_>) -> Result<Option<(Entity<'_>, String, Vec<Entity<'_>>)
     }
     let name = method.get_name().context("unnamed method")?;
     let owner = method.get_semantic_parent().context("missing owner")?;
-    if !["array", "span", "vector"]
+    if !["array", "span", "vector", "initializer_list"]
         .into_iter()
         .any(|k| standard_class(owner, k))
     {
@@ -328,6 +342,27 @@ impl<'a> Lower<'a, '_> {
         Ok(Some(value))
     }
 
+    pub(super) fn list_argument(
+        &self,
+        node: Entity<'a>,
+        args: &Bindings<'a>,
+    ) -> Result<Option<Sequence>> {
+        let t = node
+            .get_type()
+            .context("initializer list type")?
+            .get_canonical_type();
+        if !t
+            .get_declaration()
+            .is_some_and(|d| standard_class(d, "initializer_list"))
+        {
+            return Ok(None);
+        }
+        if data::peel(node)?.get_kind() == K::DeclRefExpr {
+            return Ok(None);
+        }
+        self.standard_local(t, node, args)
+    }
+
     pub(super) fn standard_local(
         &self,
         t: Type<'a>,
@@ -337,6 +372,31 @@ impl<'a> Lower<'a, '_> {
         let Some(s) = shape(t)? else { return Ok(None) };
         let mut items = vec![];
         match s.family {
+            "initializer_list" => {
+                let values = data::peel(init)?;
+                if values.get_kind() == K::InitListExpr {
+                    for item in values.get_children() {
+                        ensure!(
+                            item.is_expression() && items.len() < data::CAP,
+                            "expected a bounded initializer list"
+                        );
+                        items.push(cast(
+                            s.bits,
+                            item.get_type().is_some_and(signed),
+                            self.expression(item, args)?,
+                        ));
+                    }
+                } else {
+                    ensure!(
+                        values.get_kind() == K::CallExpr
+                            && values.get_reference().is_some_and(
+                                |c| c.is_default_constructor() && c.is_in_system_header()
+                            )
+                            && values.get_arguments().is_some_and(|xs| xs.is_empty()),
+                        "expected a braced initializer list"
+                    );
+                }
+            }
             "vector" => {
                 ensure!(
                     init.get_kind() == K::CallExpr
@@ -409,21 +469,23 @@ impl<'a> Lower<'a, '_> {
         }))
     }
 
-    pub(super) fn standard_update(&self, node: Entity<'a>, args: &mut Bindings<'a>) -> Result<()> {
+    pub(super) fn standard_update(
+        &self,
+        node: Entity<'a>,
+        args: &mut Bindings<'a>,
+    ) -> Result<usize> {
         let (base, name, values) = call(node)?.context("unsupported call statement")?;
         let arg = match (name.as_str(), values.as_slice()) {
             ("push_back", [v]) => Some(self.expression(*v, args)?),
             ("pop_back" | "clear", []) => None,
             _ => bail!("unsupported sequence mutation"),
         };
-        let d = data::peel(base)?
-            .get_reference()
-            .context("unnamed vector")?;
-        let Some((_, Data::Sequence(s))) = args.iter_mut().rev().find(|(k, _)| *k == d) else {
+        let slot = args.slot(base)?;
+        let (decl, Data::Sequence(s)) = &mut args[slot] else {
             bail!("not a local vector")
         };
         ensure!(
-            d.get_kind() == K::VarDecl && s.local && s.shape.family == "vector",
+            decl.get_kind() == K::VarDecl && s.local && s.shape.family == "vector",
             "only local vector mutation"
         );
         if let Some(x) = arg {
@@ -437,6 +499,6 @@ impl<'a> Lower<'a, '_> {
         } else if s.items.pop().is_none() {
             self.require(Expr::lit(1, 0), "cannot pop an empty vector");
         }
-        Ok(())
+        Ok(slot)
     }
 }

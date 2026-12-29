@@ -1157,3 +1157,80 @@ struct Flags {
         run(dir, &["model", "case.cpp", "--only", "Flags::bit"], 2);
     }
 }
+
+#[test]
+#[ignore = "requires native FTLC and AnTT"]
+fn range_for_uses_live_items_stop_conditions_and_a_checked_prefix() {
+    let source = include_str!("cpp/ranges.cpp");
+    let tmp = tempfile::tempdir().unwrap();
+    group(
+        tmp.path(),
+        source,
+        &["revisit", "reduce", "first", "count", "literals", "named"],
+    );
+    native(tmp.path());
+    let bad = assess(
+        &source.replace("a[1] = 7u", "a[2] = 7u"),
+        "revisit",
+        "refuted",
+    );
+    assert_ne!(bad["example"]["result"], bad["example"]["expected"]);
+    let limit = assess(
+        &source.replace("xs.size() <= 8u", "xs.size() <= 9u"),
+        "count",
+        "open",
+    );
+    assert_eq!(limit["bound_example"]["inputs"][0], 9);
+    assert_eq!(
+        limit["witness_evidence"]["kernels"],
+        json!(["new", "proved"])
+    );
+    let invalidated = assess(
+        &source.replace("answer = v;", "xs.push_back(1u); answer = v;"),
+        "first",
+        "unknown",
+    );
+    assert!(
+        invalidated["message"]
+            .as_str()
+            .unwrap()
+            .contains("during iteration"),
+        "{invalidated}"
+    );
+    let by_ref = assess(
+        &source.replace("auto value : a", "auto& value : a"),
+        "revisit",
+        "unknown",
+    );
+    assert!(
+        by_ref["message"].as_str().unwrap().contains("scalar value"),
+        "{by_ref}"
+    );
+}
+
+#[test]
+#[ignore = "requires FTLC and AnTT"]
+fn guarded_assignment_joins_only_the_updated_value_and_guards_the_rhs() {
+    let source = r#"
+//@ returns k < 32u ? (1u << k) : fallback
+unsigned choose(unsigned k, unsigned fallback) {
+    unsigned m = fallback;
+    const unsigned& alias = m;
+    if (k < 32u) m = 1u << k;
+    return alias;
+}
+"#;
+    assess(source, "choose", "proved");
+    let bad = assess(
+        &source.replace("if (k < 32u)", "if (k <= 32u)"),
+        "choose",
+        "refuted",
+    );
+    assert_eq!(bad["example"]["inputs"][0], 32);
+    assert!(
+        bad["example"]["violated"]
+            .as_str()
+            .unwrap()
+            .contains("shift")
+    );
+}

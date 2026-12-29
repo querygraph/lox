@@ -69,6 +69,12 @@ the row when the mark fits in six bits. The low six bits preserve the
 mark. Admitting mark 64 instead gives a checked failure with both input
 rows zero and decoded row one.
 
+The [maximum tests](tests/cpp/maximum.cpp) include PluPlu's `order.cpp`.
+They check `max_of` on empty and singleton lists, on every pair and triple
+of 32-bit words, and on a seven-element pattern with a repeated input.
+Replacing the third input by the first produces a witness in which the
+omitted input is strictly larger than either of the others.
+
 The reference implementation is named `ref_pair_key` in AnTT. The
 claims cover selected helpers. The remaining functions, concurrent access,
 memory management and Lean kernel correctness are outside the claims.
@@ -337,6 +343,15 @@ normal-return requirement. A write through a span is unsupported.
 Fixed extents are 1–64 elements. Dynamic sequences expose the length and
 first eight positions. Each read must be in a live position and inside that
 prefix. Failure to prove the prefix suffices leaves the claim open.
+
+[Range-based loops](tests/cpp/ranges.cpp) can copy scalar values from
+named built-in arrays, standard arrays, spans, vectors and
+`std::initializer_list`, including braced lists. Each iteration reads the
+current element. Writes to future elements are visible, and `break` and
+`continue` preserve the loop's scope. Structural changes to a vector being
+iterated and reference iteration variables are rejected. For the original
+`max_of` body Lox proves safety under `xs.size() <= 8u`. Admitting nine
+elements leaves safety open at the first unmodeled read.
 Neither this model nor the native tests verify the SDK implementation.
 
 ### Ownership and lifetime
@@ -422,8 +437,9 @@ takes inline loop and concurrency annotations into account. Coverage measures
 translation, independent of whether a contract is present or provable.
 
 On the Apple silicon FTLC build of PluPlu `97618d1`, 20 units contained
-1,307 definitions. The inventory found 46 word bodies, seven conditional
-ones, three for safety only, four state transitions and 1,247 outside the fragment. Three of the
+1,307 definitions. The inventory found 46 word bodies, eight conditional
+ones, three for safety only, four state transitions and 1,246 outside the
+fragment. Three of the
 word bodies are platform-dependent branches. The portable project profile
 checks the other 43. These counts can change with the compiler target and checkout.
 
