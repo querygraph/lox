@@ -26,7 +26,7 @@ pub struct Item {
 // libclang bases Entity::is_in_main_file on the start of the range.
 // With a leading attribute macro from a header that location can point
 // to the macro's spelling. The name token still belongs to this buffer.
-fn local(c: Entity<'_>) -> bool {
+pub fn local(c: Entity<'_>) -> bool {
     c.is_in_main_file() || c.get_location().is_some_and(|name| name.is_in_main_file())
 }
 
@@ -95,11 +95,12 @@ pub fn list(clang: &Clang, path: &Path, text: &str) -> Result<Vec<Item>> {
     ]);
     ensure!(!text.contains('\0'), "NUL in the C++ buffer");
     let index = Index::new(clang, false, false);
-    let file = Unsaved::new(path, text);
+    let mut files = vec![Unsaved::new(path, text)];
+    files.extend(frontend::prelude(&mut flags));
     let tu = index
         .parser(path)
         .arguments(&flags)
-        .unsaved(&[file])
+        .unsaved(&files)
         .parse()
         .context("could not parse this C++ buffer")?;
     let mut items = Vec::new();

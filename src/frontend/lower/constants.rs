@@ -32,7 +32,7 @@ impl<'a> Lower<'a, '_> {
             bail!("expected one constant initializer")
         };
         admit::shared(decl)?;
-        admit::arithmetic(value)?;
+        names::arithmetic(value)?;
         self.inputs.note(decl);
         // A reference in an initializer must pass these same checks in an
         // empty frame. Keep cycles and long chains out of the host stack.

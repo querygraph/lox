@@ -5,7 +5,7 @@ use crate::{
     compiled::{self, Subject, Trial},
     cpp, frontend, outline,
 };
-use clang::{Clang, Entity, EntityKind as K};
+use clang::{Entity, EntityKind as K};
 use lox::{
     evaluate,
     ir::{Expr, Term},
@@ -140,11 +140,15 @@ fn compare() {
         written += all.len();
         let file = tmp.path().join(format!("random_{batch}.cpp"));
         let text = all.iter().map(|(_, text)| text.as_str());
-        fs::write(&file, text.collect::<String>()).unwrap();
+        let text = format!(
+            "#include <cstddef>\n#include <cstdint>\n{}",
+            text.collect::<String>()
+        );
+        fs::write(&file, text).unwrap();
         let object = file.with_extension("o");
         let text = frontend::compile(Path::new(&ftlc), &file, &object, false).unwrap();
-        let clang = Clang::new().unwrap();
-        let cases = frontend::parse(&clang, &text, |root, _| {
+        let clang = frontend::Reader::new(Path::new(&ftlc)).unwrap();
+        let cases = clang.parse(&text, |root, _| {
             let mut cases = vec![];
             for f in outline::functions(root) {
                 let id = cpp::name(f);

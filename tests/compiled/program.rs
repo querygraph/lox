@@ -463,6 +463,16 @@ pub fn attempt(
         ("clang", clangxx(), &sanitized, true),
     ] {
         let mut args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        if traps && cfg!(target_os = "linux") {
+            // GNU ld would keep functions that nothing reaches: those near data
+            // of a sanitizer, and all in a unit with registered globals.
+            args.extend(["-fdata-sections", "-mllvm", "-asan-globals=0"].map(String::from));
+        }
+        if traps && cfg!(target_os = "macos") {
+            // The model has FTLC's types, so Clang needs them here too.
+            let header = concat!(env!("CARGO_MANIFEST_DIR"), "/src/frontend/apple.h");
+            args.extend(["-include".into(), header.into()]);
+        }
         args.extend_from_slice(extra);
         let program = dir.path().join(name);
         build(&compiler, &args, &source, &program)?;

@@ -194,6 +194,9 @@ arithmetic result can create a [temporary](https://eel.is/c++draft/dcl.init.ref)
 whose [lifetime](https://eel.is/c++draft/class.temporary) lasts until the
 reference leaves scope. Lox checks [indirection](https://eel.is/c++draft/expr.unary.op)
 even when an expression immediately takes the address of the result.
+A report names a parameter without a name by its position, counted from 1:
+"parameter 1 denotes a live, initialized object with stable contents".
+`lox claims` in the commit `17b8c8d` left the name out.
 Static and thread-local storage inside functions and local declaration
 attributes are outside the fragment.
 Local aggregates and field-wise constructors must initialize all members.
@@ -234,8 +237,23 @@ the headers of the host for them. A name can mean something else there. For
 example, `MAP_ANON` is 4096 on macOS and 32 for FTLC. Lox accepts the
 fixed-width integers and their `_MAX` limits, `size_t`, `ptrdiff_t`,
 `intptr_t`, `uintptr_t` and `SIZE_MAX`, and both compilers confirm their
-meaning before each run. Any other type, macro or constant from a system
-header stops the translation.
+exact types and values before each run. That includes `uint64_t`, which is
+`unsigned long` for FTLC and `unsigned long long` in Apple's headers. Any
+other type, macro or constant from a system header stops the translation, also
+when it only decides which template or specialization is chosen.
+
+FTLC's headers also declare functions that libclang does not see, such as
+further overloads of `abs`. So FTLC names the function behind every
+call in a model. Lox marks each function of the program as deprecated in a copy
+of the unit, and FTLC's warnings say which one it chose. The mark has no
+influence on the choice. Lox refuses a function if FTLC does not confirm one of
+its calls, if FTLC reports a call that libclang does not have, and if a
+function with C linkage has the name of a library function. This relies on
+FTLC's warnings being right.
+
+FTLC's vector macros can expand to functions internal to it, such as
+`__builtin_ftl_vop`. Lox gives them no meaning and refuses each function that
+uses one.
 
 ### Receiver postconditions
 
@@ -351,6 +369,21 @@ bits from the guard's decision diagram before reducing the body. The
 simplification inside the guarded theorem. Counterexamples retain the
 required input bits.
 A successful sample run never closes a claim.
+
+### Names in contracts
+
+A contract can name parameters, and fields as `field` or `this->field`. Lox
+refuses one that would need a field hidden by a parameter of the same name. It
+also refuses an integer type name such as `u32` or `uint16_t` that the program
+declares anywhere outside of functions with another size or sign, or as
+something else. The same holds for `result` and `old`. No name in a contract
+can be a macro of the source, its own headers or the end of the unit, even if
+it is undefined again.
+
+Versions before this one, among them the commits `17b8c8d` and `9555ea1`, always
+took `u32` for 32 bits. `17b8c8d` also read `this->s.a` as the field `a` of a
+parameter `s`. Repeat any `lox assess` result with inline contracts that they
+gave. `lox model` and `lox claims` do not read contracts.
 
 ### Concrete templates and standard sequences
 
@@ -469,8 +502,10 @@ On the Apple silicon FTLC build of PluPlu `72dc8cb`, 20 units contained
 1,320 definitions. The inventory found 49 word bodies, eight conditional
 ones, three for safety only, four state transitions and 1,256 outside the
 fragment. Five of the word bodies are platform-dependent branches. The portable
-project profile checks 43 others. These counts can change with the compiler
-target and checkout.
+project profile checks 43 others. The x64 Linux build has 1,352 definitions:
+44 word bodies, eight conditional ones, two for safety only, four state
+transitions and 1,294 outside the fragment. These counts can change with the
+compiler target and checkout.
 
 The live regression also checks the original definitions of `FK::skipped`,
 `Worker::hexval` and `lit_mask` for safety, and a case-folding specification
@@ -497,14 +532,17 @@ source [twice](tests/compiled/program.rs), with FTLC at `-O3` and with
 Clang's address and undefined behavior sanitizers. Both programs run on edge
 cases and random inputs, and each answer must be the one the model gives.
 Inputs that violate a safety condition go to the second program only, where
-a sanitizer has to stop the call.
+a sanitizer has to stop the call. On Linux the address sanitizer does not watch
+global objects, since GNU ld would then need every unit of PluPlu.
 
 The comparison covers the proved [feature examples](tests/features.rs), the
 client theorems about PluPlu and its 43 selected definitions. A
 [separate test](src/random.rs) writes C++ functions of its own. Set
 `LOX_SEED` for others and `LOX_BATCHES` for more than the usual four batches
-of 250. Agreement on some inputs is evidence for a translation. It proves
-nothing about the other inputs.
+of 250. About half of the functions call overloads, templates and
+specializations whose answers depend on the exact type of an argument.
+Agreement on some inputs is evidence for a translation. It proves nothing about
+the other inputs.
 
 ## Rust and Rattle
 

@@ -62,7 +62,9 @@ use data::{Data, Record};
 pub use sequence::StandardParam;
 pub use sequence::instance;
 pub use sequence::standard_class;
+pub(super) mod choices;
 mod memory;
+pub mod names;
 use memory::{Address, Bindings};
 
 /// Paths are identities in the C++ source. Two occurrences of the same
@@ -79,6 +81,8 @@ pub struct Translation {
     pub inputs: Vec<Input>,
     pub obligations: Vec<Obligation>,
     pub domain: Vec<String>,
+    /// Names of the parameters, also of those that nothing reads.
+    pub formals: Vec<String>,
     pub exit: Option<Expr>,
     pub output_signed: bool,
     pub output_void: bool,
@@ -527,7 +531,7 @@ pub fn inventory(f: Entity) -> Result<Translation> {
 }
 
 pub fn for_rules(
-    clang: &clang::Clang,
+    clang: &crate::frontend::Reader,
     f: Entity,
     rules: &[String],
     inventory: bool,
@@ -547,6 +551,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         matches!(f.get_kind(), K::FunctionDecl | K::Method),
         "expected a function or method"
     );
+    super::platform::internal(f)?;
     let result = f.get_result_type().context("missing result type")?;
     let output_void = result.get_canonical_type().get_kind() == TypeKind::Void;
     ensure!(
@@ -568,13 +573,20 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         );
     }
     let mut standard = vec![];
-    for p in f.get_arguments().context("missing formal arguments")? {
+    for (i, p) in f
+        .get_arguments()
+        .context("missing formal arguments")?
+        .into_iter()
+        .enumerate()
+    {
         if p.get_type()
             .is_some_and(|t| t.get_canonical_type().get_kind() == TypeKind::LValueReference)
         {
+            // The body cannot read a parameter without a name.
+            let name = p.get_name().filter(|n| !n.is_empty());
             domain.push(format!(
                 "{} denotes a live, initialized object with stable contents",
-                p.get_name().unwrap_or_default()
+                name.unwrap_or_else(|| format!("parameter {}", i + 1))
             ));
         }
         if let Some((seq, formal)) = sequence::parameter(p, &mut params)? {
@@ -613,7 +625,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         object: Some(Record::Entry("this->".into(), state::Fields::new())),
     }
     .lower(f, actuals)?;
-    admit::close(f.get_translation_unit().get_entity(), ctx.used.into_inner())?;
+    names::close(f.get_translation_unit().get_entity(), ctx.used.into_inner())?;
 
     // Keep the ABI independent of evaluation order. In particular exchanging
     // the operands of a subtraction must not also exchange their meanings.
@@ -667,6 +679,12 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         inputs,
         obligations,
         domain,
+        formals: f
+            .get_arguments()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|p| p.get_name())
+            .collect(),
         exit,
         output_signed: signed(result),
         output_void,

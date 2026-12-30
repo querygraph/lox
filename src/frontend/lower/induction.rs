@@ -2,7 +2,6 @@
 //! slots are fresh universally quantified words. Unchanged slots retain
 //! their initial values. The result is asserted only at an invariant exit.
 use super::*;
-use clang::Clang;
 use std::collections::BTreeSet;
 
 pub(super) struct Plan {
@@ -53,7 +52,11 @@ fn changes<'a>(s: Entity<'a>, writes: &mut Vec<Entity<'a>>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn plan(clang: &Clang, f: Entity, rules: &[String]) -> Result<Option<Plan>> {
+pub(super) fn plan(
+    clang: &crate::frontend::Reader,
+    f: Entity,
+    rules: &[String],
+) -> Result<Option<Plan>> {
     let invariants = rules
         .iter()
         .filter_map(|s| s.strip_prefix("invariant "))
@@ -141,7 +144,7 @@ pub(super) fn plan(clang: &Clang, f: Entity, rules: &[String]) -> Result<Option<
         "bool holds({sig}) {{return {};}}\nauto rank({sig}) {{return ({rank});}}\n",
         terms.join(" && ")
     );
-    let mut laws = crate::frontend::parse(clang, &source, |root, _| {
+    let mut laws = clang.parse(&source, |root, _| {
         let terms = crate::frontend::select(root, &["holds".to_string(), "rank".to_string()])?;
         let ty = root
             .get_children()

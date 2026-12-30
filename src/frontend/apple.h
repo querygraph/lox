@@ -1,0 +1,11 @@
+// Apple's headers declare the 64-bit types as long long, and FTLC declares
+// them as long. Apple's guards keep a declaration that is already there.
+#define _INT64_T
+#define _UINT64_T
+typedef long int64_t;
+typedef unsigned long uint64_t;
+#include <stdint.h>
+#undef INT64_MAX
+#undef UINT64_MAX
+#define INT64_MAX 9223372036854775807L
+#define UINT64_MAX 18446744073709551615UL

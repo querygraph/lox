@@ -10,10 +10,14 @@ use crate::{
     unit,
 };
 use anyhow::{Context, Result, bail, ensure};
-use clang::Clang;
 use lox::{evaluate, ir::Expr, reverse};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::Command,
+};
 
 fn decimal(value: u64, bits: u8, signed: bool) -> String {
     if signed && (value >> (bits - 1)) != 0 {
@@ -40,13 +44,14 @@ pub(super) struct Target {
 }
 
 pub(super) fn targets(
-    clang: &Clang,
+    clang: &frontend::Reader,
     path: &Path,
     text: &str,
     items: &[Item],
     inventory: bool,
+    macros: &BTreeSet<String>,
 ) -> Result<Vec<Result<Target>>> {
-    frontend::parse(clang, text, |root, _| {
+    clang.parse(text, |root, _| {
         let candidates = outline::functions(root)
             .into_iter()
             .filter_map(|c| {
@@ -73,6 +78,7 @@ pub(super) fn targets(
                     "ambiguous definition on line {}",
                     item.line
                 );
+                rules::names(root, *f, &item.rules, macros)?;
                 let concurrent = item
                     .rules
                     .iter()
@@ -110,7 +116,7 @@ fn result(item: &Item, verdict: &str, reason: &str) -> Value {
 }
 
 struct Assessment<'a> {
-    clang: &'a Clang,
+    clang: &'a frontend::Reader,
     filename: &'a str,
     spec: Option<String>,
     proof: Option<String>,
@@ -475,16 +481,15 @@ pub fn portable(file: &str, rows: &[Value]) -> Value {
 }
 
 fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
-    let clang = Clang::new().map_err(anyhow::Error::msg)?;
     let ftlc = compiler(opt)?;
-    frontend::check_platform(&clang, &ftlc)?;
+    let clang = frontend::Reader::new(&ftlc)?;
     let version = String::from_utf8(frontend::output(Command::new(&ftlc).arg("--version"))?)?;
     let source = fs::read_to_string(path)?;
     let filename = path
         .file_name()
         .and_then(|x| x.to_str())
         .context("expected UTF-8 filename")?;
-    let mut items = outline::list(&clang, path, &source)?;
+    let mut items = outline::list(&clang.clang, path, &source)?;
     if !opt.only.is_empty() {
         for name in &opt.only {
             ensure!(
@@ -547,18 +552,28 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
         unit = json!({"sha256":digest(fs::read(&obj)?),"target":record.target,
             "preprocessed_sha256":digest(&expanded)});
         headers = record.headers.clone();
-        for (header, hash) in record.headers {
+        for (header, hash) in &record.headers {
             let name = header
                 .strip_prefix(path.parent().unwrap())
-                .unwrap_or(&header)
+                .unwrap_or(header)
                 .to_str()
                 .context("header path")?;
             ensure!(
-                inputs.insert(name.to_string(), hash).is_none(),
+                inputs.insert(name.to_string(), hash.clone()).is_none(),
                 "ambiguous input {name}"
             );
         }
-        targets(&clang, path, &expanded, &items, false)
+        // Without contracts there is no name to misread.
+        let macros = if items.iter().any(|i| !i.rules.is_empty()) {
+            let mut files = vec![source.clone()];
+            for header in record.headers.keys() {
+                files.push(String::from_utf8_lossy(&fs::read(header)?).into_owned());
+            }
+            rules::macros(&frontend::macros(&ftlc, path)?, &files)?
+        } else {
+            BTreeSet::new()
+        };
+        targets(&clang, path, &expanded, &items, false, &macros)
     });
     let mut rows = Vec::new();
     match compiled {

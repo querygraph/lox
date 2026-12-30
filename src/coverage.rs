@@ -102,7 +102,7 @@ fn selection(opt: &Options, name: &str) -> bool {
 fn file_rows(
     opt: &Options,
     path: &Path,
-    clang: &clang::Clang,
+    clang: &frontend::Reader,
     source: &str,
     expanded: &str,
 ) -> Result<Vec<Row>> {
@@ -110,9 +110,9 @@ fn file_rows(
         .file_name()
         .and_then(|n| n.to_str())
         .context("expected a UTF-8 filename")?;
-    let mut items = outline::list(clang, path, source)?;
+    let mut items = outline::list(&clang.clang, path, source)?;
     items.retain(|i| selection(opt, &i.id));
-    let targets = assess::targets(clang, path, expanded, &items, true)?;
+    let targets = assess::targets(clang, path, expanded, &items, true, &Default::default())?;
     items
         .into_iter()
         .zip(targets)
@@ -150,8 +150,7 @@ pub fn run(opt: &Options) -> Result<()> {
     }
     let source = opt.input.canonicalize()?;
     let ftlc = compiler(opt)?;
-    let clang = clang::Clang::new().map_err(anyhow::Error::msg)?;
-    frontend::check_platform(&clang, &ftlc)?;
+    let clang = frontend::Reader::new(&ftlc)?;
     let version = String::from_utf8(frontend::output(Command::new(&ftlc).arg("--version"))?)?;
     let temp = tempfile::tempdir()?;
     let mut coverage = cpp::Coverage::default();
@@ -184,7 +183,7 @@ pub fn run(opt: &Options) -> Result<()> {
             json!({"file":path,"target":unit.target,"preprocessed_sha256":digest(&expanded)}),
         );
         if project.is_some() {
-            frontend::parse(&clang, &expanded, |root, text| {
+            clang.parse(&expanded, |root, text| {
                 coverage.inspect(root, text, path, None)
             })?;
         } else {

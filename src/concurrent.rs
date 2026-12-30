@@ -1,7 +1,7 @@
 //! Two named C++ actor functions, each invoked once after initialization.
 //! Only constant stores and final observations are admitted. One store and
 //! one load per location make modification order and reads-from explicit.
-use crate::frontend::{Input, Obligation, Translation, admit, standard_class};
+use crate::frontend::{Input, Obligation, Translation, admit, names, standard_class};
 use anyhow::{Context, Result, bail, ensure};
 use clang::{Entity, EntityKind as K, EvaluationResult, TemplateArgument, Type, TypeKind};
 use lox::{
@@ -328,7 +328,7 @@ pub fn translate<'a>(root: Entity<'a>, f: Entity<'a>, peer: &str) -> Result<(Tra
     let output = program.actor(f, true)?.context("missing observation")?;
     let mut used = vec![other, f];
     used.extend(program.objects.iter().map(|o| o.decl));
-    admit::close(root, used)?;
+    names::close(root, used)?;
     let mut inputs = vec![];
     let mut transfers = vec![];
     let mut observed = vec![None; program.objects.len()];
@@ -476,6 +476,12 @@ pub fn translate<'a>(root: Entity<'a>, f: Entity<'a>, peer: &str) -> Result<(Tra
             inputs,
             obligations,
             domain,
+            formals: f
+                .get_arguments()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|p| p.get_name())
+                .collect(),
             exit: Some(symbolic.allowed),
             output_signed: false,
             output_void: false,

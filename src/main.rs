@@ -239,8 +239,7 @@ fn build(opt: &Options, dir: &Path, snapshot: Option<&claims::Snapshot>) -> Resu
         .lines()
         .find(|s| s.starts_with("ftlc "))
         .context("compiler did not identify itself as FTLC")?;
-    let clang = clang::Clang::new().map_err(|s| anyhow::anyhow!("libclang: {s}"))?;
-    frontend::check_platform(&clang, &ftlc)?;
+    let clang = frontend::Reader::new(&ftlc)?;
     let mut report = json!({"format":"lox-check-1","input":source,"ftlc":version,"flags":frontend::FLAGS,"libclang":clang::get_version(),
         "compiler_sha256":digest(fs::read(&ftlc)?)});
     if let Some(s) = snapshot {
@@ -270,13 +269,14 @@ fn build(opt: &Options, dir: &Path, snapshot: Option<&claims::Snapshot>) -> Resu
         } else {
             digest(&text)
         };
-        let models = frontend::parse(&clang, &text, |root, parsed| {
-            if source.is_dir() {
-                coverage.inspect(root, parsed, path, Some(dir))?;
-            }
-            frontend::select(root, &targets)
-        })
-        .with_context(|| format!("typed extraction for {}", path.display()))?;
+        let models = clang
+            .parse(&text, |root, parsed| {
+                if source.is_dir() {
+                    coverage.inspect(root, parsed, path, Some(dir))?;
+                }
+                frontend::select(root, &targets)
+            })
+            .with_context(|| format!("typed extraction for {}", path.display()))?;
         let bindings = models
             .iter()
             .zip(&targets)

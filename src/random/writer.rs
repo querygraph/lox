@@ -566,6 +566,56 @@ impl Writer {
         }
     }
 
+    /// Functions whose answer tells which overload or specialization a type
+    /// selects. The overloads for promoted types make every call clear.
+    fn choices(&mut self) -> String {
+        let k = self.number;
+        let mut text = String::new();
+        for (i, ty) in TYPES.iter().enumerate() {
+            if i >= 6 || self.roll(3) == 0 {
+                let result = self.pick(&TYPES[6..]);
+                let form = self.pick(&["#", "x ^ #", "x & #", "(x < 1) + #"]);
+                let body = form.replace('#', &(10 + i).to_string());
+                text += &format!("static {result} o{k}({ty} x) {{ return {body}; }}\n");
+            }
+        }
+        self.calls.push((format!("o{k}"), 1));
+        text += &format!("template<class T> struct V{k} {{ static constexpr int v = 1; }};\n");
+        for (i, ty) in TYPES.iter().enumerate() {
+            if self.roll(3) == 0 {
+                text += &format!(
+                    "template<> struct V{k}<{ty}> {{ static constexpr int v = {}; }};\n",
+                    20 + i
+                );
+            }
+        }
+        // The header names are other types than their equally large relatives.
+        let named = self.pick(&[
+            "uint64_t",
+            "int64_t",
+            "size_t",
+            "ptrdiff_t",
+            "uint32_t",
+            "int16_t",
+            "uint8_t",
+        ]);
+        let form = match self.roll(8) {
+            0 => "if constexpr (sizeof(T) == 8) return 1; else return 2;".to_string(),
+            1 => "return x ^ sizeof(T);".into(),
+            2..=4 => format!("return V{k}<T>::v;"),
+            _ => format!("return o{k}(x) + V{k}<T>::v;"),
+        };
+        text += &format!("template<class T> static long t{k}(T x) {{ {form} }}\n");
+        self.calls.push((format!("t{k}"), 1));
+        let ty = self.pick(&TYPES);
+        let callee = self.pick(&["o", "t"]);
+        text += &format!(
+            "static long w{k}({ty} x) {{ return {callee}{k}(static_cast<{named}>(x)); }}\n"
+        );
+        self.calls.push((format!("w{k}"), 1));
+        text
+    }
+
     /// Everything one function needs, and the function.
     fn function(&mut self) -> (String, String) {
         let k = self.number;
@@ -593,6 +643,9 @@ impl Writer {
             if !params.iter().any(|p| p.ends_with(']')) {
                 self.calls.push((callee, params.len() as u64));
             }
+        }
+        if self.roll(2) == 0 {
+            text += &self.choices();
         }
         let count = 1 + self.roll(3);
         let fields = (0..count).map(|_| self.pick(&TYPES)).collect::<Vec<_>>();

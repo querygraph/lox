@@ -3,12 +3,13 @@
 //! can never introduce another declaration or an AnTT proof.
 use crate::frontend;
 use anyhow::{Context, Result, bail, ensure};
-use clang::Clang;
+use clang::{Entity, EntityKind, EntityVisitResult, TypeKind};
 use lox::{
     ir::{Expr, Function, Term},
     word,
 };
 use regex::Regex;
+use std::collections::BTreeSet;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Equality,
@@ -80,7 +81,126 @@ fn mentions(e: &Expr, i: usize) -> bool {
     }
 }
 
-pub fn inline(clang: &Clang, target: &frontend::Translation, rules: &[String]) -> Result<Rule> {
+/// The names of integer types in a contract, with their size.
+const NAMES: [(&str, usize, bool); 10] = [
+    ("u32", 4, false),
+    ("u64", 8, false),
+    ("uint8_t", 1, false),
+    ("uint16_t", 2, false),
+    ("uint32_t", 4, false),
+    ("uint64_t", 8, false),
+    ("int8_t", 1, true),
+    ("int16_t", 2, true),
+    ("int32_t", 4, true),
+    ("int64_t", 8, true),
+];
+
+/// Every macro of these files, also one that is undefined again. `listed` is
+/// what the compiler says about the end of the unit.
+pub fn macros(listed: &str, files: &[String]) -> Result<BTreeSet<String>> {
+    let gap = r"(?:\s|/\*(?s:.*?)\*/)*";
+    let define = Regex::new(&format!(r"(?:#|%:|\?\?=){gap}define{gap}([A-Za-z_]\w*)"))?;
+    let mut found = BTreeSet::new();
+    for text in files.iter().map(String::as_str).chain([listed]) {
+        let text = text.replace("\\\r\n", "").replace("\\\n", "");
+        found.extend(define.captures_iter(&text).map(|c| c[1].to_owned()));
+    }
+    Ok(found)
+}
+
+/// A contract is read apart from the program. Refuse one with a name that
+/// means something else at `f`: a macro, or a word of the contract language
+/// that the program declares outside of functions.
+pub fn names(root: Entity, f: Entity, rules: &[String], macros: &BTreeSet<String>) -> Result<()> {
+    let word = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    let used = rules
+        .iter()
+        .filter_map(|r| r.split_once(' '))
+        .flat_map(|(_, r)| r.split(|c| !word(c)))
+        .collect::<BTreeSet<_>>();
+    if let Some(name) = used.iter().find(|w| macros.contains(**w)) {
+        bail!("a contract cannot use the macro {name}");
+    }
+    let own = |name: &str| name == "result" || name == "old";
+    let known = |name: &str| own(name) || NAMES.iter().any(|(n, ..)| *n == name);
+    if !used.iter().any(|w| known(w)) {
+        return Ok(());
+    }
+    let class = f.get_semantic_parent().map(|c| c.get_canonical_entity());
+    let differs = |d: Entity| {
+        let name = d.get_name().unwrap_or_default();
+        if !used.contains(name.as_str()) || !known(&name) || !d.is_declaration() {
+            return false;
+        }
+        // The library uses these two words in its own scopes.
+        if own(&name) && d.is_in_system_header() && d.get_semantic_parent() != Some(root) {
+            return false;
+        }
+        if d.get_kind() == EntityKind::FieldDecl {
+            let owner = d.get_semantic_parent().map(|c| c.get_canonical_entity());
+            return owner == class;
+        }
+        let alias = matches!(
+            d.get_kind(),
+            EntityKind::TypedefDecl | EntityKind::TypeAliasDecl
+        );
+        let expected = NAMES.iter().find(|(n, ..)| *n == name);
+        !(alias
+            && expected.is_some_and(|(_, size, signed)| {
+                d.get_type().is_some_and(|t| {
+                    let t = t.get_canonical_type();
+                    t.is_integer()
+                        && t.get_kind() != TypeKind::Bool
+                        && t.get_sizeof().is_ok_and(|n| n == *size)
+                        && t.is_signed_integer() == *signed
+                })
+            }))
+    };
+    let mut other = f
+        .get_arguments()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| differs(*p));
+    root.visit_children(|d, _| {
+        if other.is_none() && differs(d) {
+            other = Some(d);
+        }
+        if other.is_some() {
+            return EntityVisitResult::Break;
+        }
+        match d.get_kind() {
+            // Names inside a function are out of a contract's sight.
+            EntityKind::FunctionDecl
+            | EntityKind::Method
+            | EntityKind::Constructor
+            | EntityKind::Destructor
+            | EntityKind::ConversionFunction => EntityVisitResult::Continue,
+            EntityKind::FunctionTemplate => {
+                let parameters = d.get_children().into_iter().filter(|p| {
+                    matches!(
+                        p.get_kind(),
+                        EntityKind::TemplateTypeParameter
+                            | EntityKind::NonTypeTemplateParameter
+                            | EntityKind::TemplateTemplateParameter
+                    )
+                });
+                other = parameters.into_iter().find(|p| differs(*p));
+                EntityVisitResult::Continue
+            }
+            _ => EntityVisitResult::Recurse,
+        }
+    });
+    match other.and_then(|d| d.get_name()) {
+        Some(name) => bail!("the program gives {name} in a contract another meaning"),
+        None => Ok(()),
+    }
+}
+
+pub fn inline(
+    clang: &frontend::Reader,
+    target: &frontend::Translation,
+    rules: &[String],
+) -> Result<Rule> {
     let source = &target.code;
     let inputs = &target.inputs;
     let standard = &target.standard;
@@ -92,7 +212,9 @@ pub fn inline(clang: &Clang, target: &frontend::Translation, rules: &[String]) -
     let mut arrays = std::collections::BTreeMap::<String, (&str, Vec<String>)>::new();
     for (i, path) in paths.iter().enumerate() {
         ensure!(
-            !path.starts_with("lox_input_") && !path.starts_with("lox_final_"),
+            !["lox_input_", "lox_final_", "lox_field_"]
+                .iter()
+                .any(|own| path.contains(own)),
             "reserved contract alias"
         );
         let alias = format!("lox_input_{i}");
@@ -110,7 +232,7 @@ pub fn inline(clang: &Clang, target: &frontend::Translation, rules: &[String]) -
                 continue;
             }
             ensure!(
-                !paths.iter().any(|param| param == member),
+                !target.formals.iter().any(|param| param == member),
                 "field shadows a parameter: {member}"
             );
             params.push(member.to_owned());
@@ -178,7 +300,9 @@ pub fn inline(clang: &Clang, target: &frontend::Translation, rules: &[String]) -
             );
         }
         ensure!(
-            !line.contains("lox_input_") && !line.contains("lox_final_"),
+            !["lox_input_", "lox_final_", "lox_field_"]
+                .iter()
+                .any(|own| line.contains(own)),
             "reserved contract alias"
         );
         let mut line = if state {
@@ -208,11 +332,13 @@ pub fn inline(clang: &Clang, target: &frontend::Translation, rules: &[String]) -
                 })
                 .into_owned()
         } else {
-            receiver.replace_all(line, "$1").into_owned()
+            // Without `this->` a field could complete the path of a parameter.
+            receiver.replace_all(line, "lox_field_$1").into_owned()
         };
         for (pattern, alias) in &aliases {
             line = pattern.replace_all(&line, alias).into_owned();
         }
+        line = line.replace("lox_field_", "");
         if line == "safe" {
             ensure!(!safe, "duplicate safety request");
             safe = true;
@@ -279,11 +405,12 @@ pub fn inline(clang: &Clang, target: &frontend::Translation, rules: &[String]) -
         cpp.push_str(&format!(
             "bool valid({sig}) {{ {locals}return {condition}; }}\n"
         ));
-        let check = frontend::parse(clang, &cpp, |root, _| {
-            let mut terms = frontend::select(root, &["valid".into()])?;
-            Ok(terms.remove(0))
-        })
-        .context("invalid safety assumption")?;
+        let check = clang
+            .parse(&cpp, |root, _| {
+                let mut terms = frontend::select(root, &["valid".into()])?;
+                Ok(terms.remove(0))
+            })
+            .context("invalid safety assumption")?;
         ensure!(
             check.code.inputs == source.inputs
                 && check
@@ -344,7 +471,8 @@ pub fn inline(clang: &Clang, target: &frontend::Translation, rules: &[String]) -
         ));
         targets.push("valid".into());
     }
-    let mut terms = frontend::parse(clang, &cpp, |root, _| frontend::select(root, &targets))
+    let mut terms = clang
+        .parse(&cpp, |root, _| frontend::select(root, &targets))
         .context("invalid rule")?;
     let spec = terms.remove(0);
     ensure!(
