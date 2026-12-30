@@ -2,7 +2,7 @@
 //! The proof checks against Code and Spec, independently of the circuit.
 //! The decision diagram is only used to find a proof term or a witness.
 use crate::{
-    circuit::{Circuit, Id, OFF, ON},
+    circuit::{Circuit, Hints, Id, OFF, ON},
     rules::{Kind, Rule},
 };
 use anyhow::{Result, bail, ensure};
@@ -207,6 +207,131 @@ impl Circuit {
     }
 }
 
+/// How the arguments of a claim depend on each other.
+struct Relations {
+    /// Arguments with the same label meet in an operation on words. A
+    /// diagram should read them side by side.
+    group: Vec<usize>,
+    /// The first one selects the second one, as an index, a shift count or
+    /// the value of a switch does. It should come first.
+    selects: BTreeSet<(usize, usize)>,
+}
+
+/// The arguments that contribute bits to a value. A test or a shift count
+/// only selects among them.
+fn sources(x: &Expr, found: &mut BTreeSet<usize>) {
+    match &x.term {
+        Term::Arg(i) => drop(found.insert(*i)),
+        Term::App(op, xs) => {
+            let data = match op.as_str() {
+                "choose" => &xs[1..],
+                op if op.starts_with("vsh") => &xs[..1],
+                _ => &xs[..],
+            };
+            data.iter().for_each(|x| sources(x, found));
+        }
+        Term::Slice(_, x) => sources(x, found),
+        Term::Pair(x, y) => [x, y].into_iter().for_each(|x| sources(x, found)),
+        Term::Const(_) => (),
+    }
+}
+
+impl Relations {
+    fn join(&mut self, args: &BTreeSet<usize>) {
+        let Some(first) = args.first().map(|a| self.group[*a]) else {
+            return;
+        };
+        for a in args {
+            let old = self.group[*a];
+            for label in &mut self.group {
+                if *label == old {
+                    *label = first;
+                }
+            }
+        }
+    }
+
+    fn visit(&mut self, x: &Expr) {
+        let Term::App(op, xs) = &x.term else {
+            match &x.term {
+                Term::Slice(_, x) => self.visit(x),
+                Term::Pair(x, y) => [x, y].into_iter().for_each(|x| self.visit(x)),
+                _ => (),
+            }
+            return;
+        };
+        xs.iter().for_each(|x| self.visit(x));
+        let mut data = BTreeSet::new();
+        let by = match (op.as_str(), &xs[..]) {
+            ("choose", [test, yes, _]) if yes.bits > 1 => {
+                sources(x, &mut data);
+                // An index is compared with one constant after another.
+                match &test.term {
+                    Term::App(op, sides) if op.starts_with("eq") => {
+                        let known = |x: &&Expr| matches!(x.term, Term::Const(_));
+                        (sides.iter().find(known)).and(sides.iter().find(|x| !known(x)))
+                    }
+                    _ => None,
+                }
+            }
+            (op, [_, count]) if op.starts_with("vsh") => {
+                sources(x, &mut data);
+                Some(count)
+            }
+            (_, [first, ..]) if first.bits > 1 => {
+                sources(x, &mut data);
+                None
+            }
+            _ => None,
+        };
+        self.join(&data);
+        let mut selecting = BTreeSet::new();
+        if let Some(by) = by {
+            sources(by, &mut selecting);
+        }
+        for a in &selecting {
+            self.selects.extend(data.iter().map(|b| (*a, *b)));
+        }
+    }
+
+    /// Selecting groups come first, and the first of a chain before the
+    /// next one. All others share the last place.
+    fn ranks(&self) -> Vec<u8> {
+        let label = |(a, b): &(usize, usize)| (self.group[*a], self.group[*b]);
+        let pairs = self.selects.iter().map(label);
+        let pairs = pairs.filter(|(a, b)| a != b).collect::<BTreeSet<_>>();
+        let mut ranks = vec![u8::MAX; self.group.len()];
+        for (a, _) in &pairs {
+            ranks[*a] = 0;
+        }
+        // A cycle has no first group, so the number of rounds is bounded.
+        for _ in 0..8 {
+            for (a, b) in &pairs {
+                if ranks[*b] <= ranks[*a] {
+                    ranks[*b] = ranks[*a] + 1;
+                }
+            }
+        }
+        self.group.iter().map(|g| ranks[*g]).collect()
+    }
+}
+
+/// What the shape of a claim says about its arguments.
+fn hints(x: &Expr, count: usize) -> Hints {
+    let mut all = Relations {
+        group: (0..count).collect(),
+        selects: BTreeSet::new(),
+    };
+    all.visit(x);
+    let ranks = all.ranks();
+    let mut groups = vec![vec![]; count];
+    for (a, label) in all.group.into_iter().enumerate() {
+        groups[label].push(a);
+    }
+    groups.retain(|g| !g.is_empty());
+    Hints { groups, ranks }
+}
+
 pub struct Reduction {
     pub nodes: usize,
     pub steps: usize,
@@ -297,7 +422,8 @@ pub fn reduce(
         let [id] = circuit.bits(&bit)?[..] else {
             bail!("not a proposition")
         };
-        let proof = circuit.certify(id, f.inputs.len())?;
+        let hints = hints(&bit, f.inputs.len());
+        let proof = circuit.certify(id, f.inputs.len(), &hints)?;
         info.nodes = proof.nodes;
         info.steps = proof.steps;
         proof.answer

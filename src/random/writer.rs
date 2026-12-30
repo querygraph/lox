@@ -19,6 +19,27 @@ const TYPES: [Type; 12] = [
     "unsigned long long",
 ];
 
+/// Enumerations every function can use. Most uses need a cast.
+const ENUMS: [Type; 3] = ["Color", "Level", "Shade"];
+
+/// Declarations in front of the functions. Lox has no model of `opaque`.
+pub const PRELUDE: &str = "\
+#include <cstddef>
+#include <cstdint>
+enum class Color : unsigned char { red, green = 7, blue = 200 };
+enum class Level : int { low = -1, middle = 5, high = 65536 };
+enum Shade : short { dark = -3, grey, light = 255 };
+static int opaque(int x) { volatile int y = x; return y; }
+";
+
+fn enumerators(ty: Type) -> [&'static str; 3] {
+    match ty {
+        "Color" => ["Color::red", "Color::green", "Color::blue"],
+        "Level" => ["Level::low", "Level::middle", "Level::high"],
+        _ => ["dark", "grey", "light"],
+    }
+}
+
 /// A declared name. A later declaration can hide it.
 #[derive(Clone)]
 struct Name {
@@ -58,9 +79,13 @@ struct Writer {
     /// Names declared in each open block.
     blocks: Vec<Vec<String>>,
     names: usize,
-    /// Text before the parenthesis, and the number of arguments.
-    calls: Vec<(String, u64)>,
+    /// Text before the parenthesis, and the types of the parameters.
+    calls: Vec<(String, Vec<Type>)>,
     loops: usize,
+    /// The parameter of the getter that the record has.
+    getter: Type,
+    /// The type of the function being written.
+    result: Type,
 }
 
 impl Writer {
@@ -135,7 +160,84 @@ impl Writer {
             return self.literal();
         }
         let p = self.pick(&all);
-        self.at(&p, depth)
+        let x = self.at(&p, depth);
+        if ENUMS.contains(&p.ty) {
+            self.cast("int", &x)
+        } else {
+            x
+        }
+    }
+
+    fn any(&mut self) -> Type {
+        if self.roll(5) == 0 {
+            self.pick(&ENUMS)
+        } else {
+            self.pick(&TYPES)
+        }
+    }
+
+    /// An expression of this enumeration type.
+    fn member(&mut self, ty: Type, depth: u64) -> String {
+        let all = self.visible(|p| p.ty == ty);
+        match self.roll(4) {
+            0 | 1 if !all.is_empty() => {
+                let p = self.pick(&all);
+                self.at(&p, depth.min(1))
+            }
+            2 => self.pick(&enumerators(ty)).into(),
+            _ => {
+                let x = self.word(depth);
+                self.cast(ty, &x)
+            }
+        }
+    }
+
+    /// An expression that initializes this type.
+    fn fit(&self, ty: Type, x: String) -> String {
+        if ENUMS.contains(&ty) {
+            format!("static_cast<{ty}>({x})")
+        } else {
+            x
+        }
+    }
+
+    fn answer(&mut self, depth: u64) -> String {
+        if ENUMS.contains(&self.result) {
+            self.member(self.result, depth)
+        } else {
+            self.word(depth)
+        }
+    }
+
+    /// A call Lox knows without a definition.
+    fn builtin(&mut self, x: &str) -> String {
+        let name = self.pick(&[
+            "popcount",
+            "popcountll",
+            "bswap32",
+            "bswap64",
+            "ctz",
+            "ctzll",
+            "clz",
+            "clzl",
+            "expect",
+        ]);
+        let x = match name {
+            "expect" => format!("{x}, 1"),
+            "ctz" | "ctzll" | "clz" | "clzl" if self.roll(3) > 0 => format!("{x} | 1"),
+            _ => x.into(),
+        };
+        format!("__builtin_{name}({x})")
+    }
+
+    /// An operand that some inputs do not reach. Lox can then leave it out.
+    fn operand(&mut self, depth: u64) -> String {
+        let x = self.word(depth);
+        if self.roll(12) == 0 {
+            format!("opaque({x})")
+        } else {
+            x
+        }
     }
 
     fn cast(&mut self, ty: Type, x: &str) -> String {
@@ -156,7 +258,7 @@ impl Writer {
             };
         }
         let x = self.word(depth - 1);
-        match self.roll(20) {
+        match self.roll(23) {
             0..=6 => {
                 let op = self.pick(&["+", "-", "*", "&", "|", "^"]);
                 format!("({x} {op} {})", self.word(depth - 1))
@@ -181,21 +283,45 @@ impl Writer {
             }
             9..=11 => {
                 let op = self.pick(&["<", ">", "<=", ">=", "==", "!=", "&&", "||"]);
-                format!("({x} {op} {})", self.word(depth - 1))
+                let y = if matches!(op, "&&" | "||") {
+                    self.operand(depth - 1)
+                } else {
+                    self.word(depth - 1)
+                };
+                format!("({x} {op} {y})")
             }
             12 => {
-                let [y, z] = [(); 2].map(|_| self.word(depth - 1));
+                let [y, z] = [(); 2].map(|_| self.operand(depth - 1));
                 format!("({x} ? {y} : {z})")
             }
             13 | 14 => format!("({}{x})", self.pick(&["-", "~", "!", "+"])),
             15 | 16 => {
-                let ty = self.pick(&TYPES);
-                self.cast(ty, &x)
+                let ty = self.any();
+                let x = self.cast(ty, &x);
+                if ENUMS.contains(&ty) {
+                    let ty = self.pick(&TYPES);
+                    self.cast(ty, &x)
+                } else {
+                    x
+                }
             }
             17 | 18 if !self.calls.is_empty() => {
-                let (callee, count) = self.pick(&self.calls.clone());
-                let args = (0..count).map(|_| self.word(depth - 1));
+                let (callee, types) = self.pick(&self.calls.clone());
+                let args = types.into_iter().map(|ty| {
+                    let x = self.word(depth - 1);
+                    self.fit(ty, x)
+                });
                 format!("{callee}({})", args.collect::<Vec<_>>().join(", "))
+            }
+            19 => {
+                let x = self.word(depth.min(2) - 1);
+                self.builtin(&x)
+            }
+            20 => {
+                let ty = self.pick(&ENUMS);
+                let op = self.pick(&["<", ">", "<=", ">=", "==", "!="]);
+                let [x, y] = [(); 2].map(|_| self.member(ty, depth - 1));
+                format!("({x} {op} {y})")
             }
             _ => self.read(depth - 1),
         }
@@ -251,9 +377,10 @@ impl Writer {
     }
 
     fn local(&mut self) -> String {
-        let ty = self.pick(&TYPES);
+        let ty = self.any();
         let new = self.declare();
         let x = self.values(&new, 1, 2).remove(0);
+        let x = self.fit(ty, x);
         let constant = self.roll(5) == 0;
         self.add(&new, ty, Kind::Word, !constant);
         let name = new.text;
@@ -267,7 +394,7 @@ impl Writer {
     }
 
     fn array(&mut self) -> String {
-        let ty = self.pick(&TYPES);
+        let ty = self.any();
         let count = 1 + self.roll(4);
         let new = self.declare();
         let given = self.roll(count + 1) as usize;
@@ -279,14 +406,14 @@ impl Writer {
     fn record(&mut self, fields: &[Type]) -> String {
         let new = self.declare();
         let list = self.list(&new, fields);
-        self.members(&new, fields, true);
+        self.members(&new, fields, true, ".");
         let equals = self.pick(&["", " = "]);
         format!("R{} {}{equals}{list};\n", self.number, new.text)
     }
 
-    fn members(&mut self, new: &Name, fields: &[Type], writable: bool) {
+    fn members(&mut self, new: &Name, fields: &[Type], writable: bool, access: &str) {
         for (i, ty) in fields.iter().enumerate() {
-            self.add(new, ty, Kind::Part, writable).text = format!("{}.m{i}", new.text);
+            self.add(new, ty, Kind::Part, writable).text = format!("{}{access}m{i}", new.text);
         }
     }
 
@@ -309,7 +436,7 @@ impl Writer {
             return format!("{prefix}{ty} *{name} = {target};\n");
         }
         match self.roll(4) {
-            0 => {
+            0 if !ENUMS.contains(&ty) => {
                 let ty = self.pick(&TYPES);
                 self.add(&new, ty, Kind::Word, false);
                 format!("const {ty} &{name} = {target};\n")
@@ -346,11 +473,12 @@ impl Writer {
     fn heap(&mut self) -> String {
         self.blocks.push(vec![]);
         let kept = self.places.len();
-        let ty = self.pick(&TYPES);
+        let ty = self.any();
         let new = self.declare();
         let name = &new.text;
         let (first, last) = if self.roll(2) == 0 {
             let x = self.values(&new, 1, 1).remove(0);
+            let x = self.fit(ty, x);
             self.add(&new, ty, Kind::Part, true).text = format!("*{name}");
             (format!("{ty} *{name} = new {ty}({x});\n"), "delete")
         } else {
@@ -371,6 +499,9 @@ impl Writer {
         }
         let p = self.pick(&all);
         let target = self.at(&p, 1);
+        if ENUMS.contains(&p.ty) {
+            return format!("{target} = {};\n", self.member(p.ty, 1));
+        }
         let x = self.word(2);
         match self.roll(12) {
             0..=4 => format!("{target} = {x};\n"),
@@ -448,6 +579,11 @@ impl Writer {
             }
             _ => {
                 let list = self.pick(&arrays);
+                let ty = if ENUMS.contains(&list.ty) {
+                    list.ty
+                } else {
+                    ty
+                };
                 let (written, ty) = self.pick(&[(ty, ty), ("auto", list.ty)]);
                 self.places[kept].ty = ty;
                 let body = self.block(depth, Some(&new));
@@ -461,7 +597,7 @@ impl Writer {
     }
 
     fn statement(&mut self, depth: u64) -> String {
-        match self.roll(if depth == 0 { 15 } else { 24 }) {
+        match self.roll(if depth == 0 { 17 } else { 29 }) {
             0..=4 => self.assignment(),
             5 | 6 => self.local(),
             7 => self.array(),
@@ -472,20 +608,80 @@ impl Writer {
                 let jump = self.pick(&["break", "continue"]);
                 format!("if ({}) {jump};\n", self.word(1))
             }
-            13 => format!("if ({}) return {};\n", self.word(1), self.word(1)),
+            13 => format!("if ({}) return {};\n", self.word(1), self.answer(1)),
             12 | 14 => ";\n".into(),
-            15 | 16 => {
-                let test = self.word(2);
-                format!("if ({test}) {}", self.block(depth - 1, None))
+            15 => {
+                let words = self.visible(|p| p.writable && !ENUMS.contains(&p.ty));
+                if words.is_empty() {
+                    return ";\n".into();
+                }
+                let p = self.pick(&words);
+                let target = self.at(&p, 0);
+                format!("if ({}) {target} = {};\n", self.word(1), self.operand(1))
             }
-            17 => {
+            16 => {
+                let end = self.pick(&["__builtin_unreachable();", "opaque(0);"]);
+                format!("if ({}) {end}\n", self.word(1))
+            }
+            17 | 18 => {
+                let test = self.word(2);
+                let hint = self.pick(&["", "", "[[likely]] ", "[[unlikely]] "]);
+                format!("if ({test}) {hint}{}", self.block(depth - 1, None))
+            }
+            19 => {
                 let test = self.word(1);
                 let [yes, no] = [(); 2].map(|_| self.block(depth - 1, None));
                 format!("if ({test}) {yes}else {no}")
             }
-            18..=22 => self.cycle(depth - 1),
+            20..=24 => self.cycle(depth - 1),
+            25..=27 => self.choice(depth - 1),
             _ => self.block(depth - 1, None),
         }
+    }
+
+    /// A switch. Some of its arms run on into the next one.
+    fn choice(&mut self, depth: u64) -> String {
+        let ty = self.any();
+        let (value, mut free) = if ENUMS.contains(&ty) {
+            let names = enumerators(ty).map(str::to_owned);
+            (self.member(ty, 1), names.to_vec())
+        } else {
+            let x = self.word(1);
+            let labels = ["0", "1", "2", "3", "'a'", "7", "127", "(1 << 4)"];
+            (self.cast(ty, &x), labels.map(str::to_owned).to_vec())
+        };
+        let count = 1 + self.roll(4);
+        let other = self.roll(count + 2);
+        let mut arms = vec![];
+        for i in 0..count {
+            let mut labels = String::new();
+            for _ in 0..=self.roll(2) {
+                if i != other && free.is_empty() {
+                    break;
+                }
+                if i == other {
+                    labels += "default:\n";
+                    break;
+                }
+                let next = self.roll(free.len() as u64) as usize;
+                labels += &format!("case {}:\n", free.remove(next));
+            }
+            if labels.is_empty() {
+                break;
+            }
+            arms.push(labels + &self.block(depth, None));
+        }
+        let count = arms.len();
+        let mut text = format!("switch ({value}) {{\n");
+        for (i, arm) in arms.into_iter().enumerate() {
+            text += &arm;
+            if self.roll(3) > 0 {
+                text += "break;\n";
+            } else if i + 1 < count && self.roll(2) == 0 {
+                text += "[[fallthrough]];\n";
+            }
+        }
+        text + "}\n"
     }
 
     /// The parameters are in the outermost block of the body.
@@ -499,19 +695,22 @@ impl Writer {
         for _ in 0..count {
             text += &self.statement(depth);
         }
-        format!("{{\n{text}return {};\n}}\n", self.word(2))
+        if self.roll(12) == 0 {
+            text += &format!("if ({}) ", self.word(1));
+        }
+        format!("{{\n{text}return {};\n}}\n", self.answer(2))
     }
 
     /// Words, and unless the function writes to its object also references.
-    fn parameters(&mut self, record: Option<&[Type]>, words: bool) -> Vec<String> {
+    fn parameters(&mut self, record: Option<&[Type]>, words: bool) -> Vec<(Type, String)> {
         self.blocks = vec![vec![]];
         let count = 1 + self.roll(4);
         let mut all = vec![];
         for _ in 0..count {
-            let ty = self.pick(&TYPES);
+            let ty = self.any();
             let new = self.declare();
             let name = &new.text;
-            all.push(match (self.roll(if words { 5 } else { 9 }), record) {
+            let text = match (self.roll(if words { 5 } else { 9 }), record) {
                 (5, _) => {
                     let count = 1 + self.roll(4);
                     self.add(&new, ty, Kind::Array(count), false);
@@ -520,13 +719,42 @@ impl Writer {
                 (6, Some(fields)) => {
                     // Calls mention this name too, so no local may hide it.
                     let new = self.name(format!("r{}", new.id));
-                    self.members(&new, fields, false);
+                    let form = self.pick(&["R# ", "const R# &", "const R# *", "const R# *"]);
+                    let access = if form.ends_with('*') { "->" } else { "." };
+                    self.members(&new, fields, false, access);
                     let k = self.number;
-                    self.calls.push((format!("{}.g{k}", new.text), 1));
-                    let form = self.pick(&["R# ", "const R# &"]);
-                    form.replace('#', &k.to_string()) + &new.text
+                    self.calls
+                        .push((format!("{}{access}g{k}", new.text), vec![self.getter]));
+                    let mut text = form.replace('#', &k.to_string()) + &new.text;
+                    // A second pointer, which can be equal to the first.
+                    if access == "->" && self.roll(3) > 0 {
+                        let other = self.declare();
+                        let other = self.name(format!("r{}", other.id));
+                        self.members(&other, fields, false, access);
+                        self.calls
+                            .push((format!("{}->g{k}", other.text), vec![self.getter]));
+                        text += &format!(", const R{k} *{}", other.text);
+                    }
+                    text
                 }
-                (6..=8, _) => {
+                (6, _) | (7, Some(_)) => {
+                    self.add(&new, ty, Kind::Word, false);
+                    format!("const {ty} &{name}")
+                }
+                (8, Some(_)) => {
+                    // No local may hide this name either.
+                    let new = self.name(format!("q{}", new.id));
+                    let mut text = format!("const {ty} *{}", new.text);
+                    self.add(&new, ty, Kind::Part, false).text = format!("(*{})", new.text);
+                    if self.roll(2) == 0 {
+                        let other = self.declare();
+                        let other = self.name(format!("q{}", other.id));
+                        self.add(&other, ty, Kind::Part, false).text = format!("(*{})", other.text);
+                        text += &format!(", const {ty} *{}", other.text);
+                    }
+                    text
+                }
+                (7..=8, None) => {
                     self.add(&new, ty, Kind::Word, false);
                     format!("const {ty} &{name}")
                 }
@@ -534,7 +762,8 @@ impl Writer {
                     self.add(&new, ty, Kind::Word, true);
                     format!("{ty} {name}")
                 }
-            });
+            };
+            all.push((ty, text));
         }
         all
     }
@@ -579,7 +808,7 @@ impl Writer {
                 text += &format!("static {result} o{k}({ty} x) {{ return {body}; }}\n");
             }
         }
-        self.calls.push((format!("o{k}"), 1));
+        self.calls.push((format!("o{k}"), vec!["int"]));
         text += &format!("template<class T> struct V{k} {{ static constexpr int v = 1; }};\n");
         for (i, ty) in TYPES.iter().enumerate() {
             if self.roll(3) == 0 {
@@ -606,13 +835,13 @@ impl Writer {
             _ => format!("return o{k}(x) + V{k}<T>::v;"),
         };
         text += &format!("template<class T> static long t{k}(T x) {{ {form} }}\n");
-        self.calls.push((format!("t{k}"), 1));
+        self.calls.push((format!("t{k}"), vec!["int"]));
         let ty = self.pick(&TYPES);
         let callee = self.pick(&["o", "t"]);
         text += &format!(
             "static long w{k}({ty} x) {{ return {callee}{k}(static_cast<{named}>(x)); }}\n"
         );
-        self.calls.push((format!("w{k}"), 1));
+        self.calls.push((format!("w{k}"), vec!["int"]));
         text
     }
 
@@ -627,8 +856,10 @@ impl Writer {
         if self.roll(2) == 0 {
             let [ty, wide] = [(); 2].map(|_| self.pick(&TYPES[1..]));
             let generic = self.roll(3) == 0;
-            let params = self.parameters(None, !generic);
+            let (types, params): (Vec<_>, Vec<_>) =
+                self.parameters(None, !generic).into_iter().unzip();
             let count = self.roll(3);
+            self.result = ty;
             let body = self.body(0, count, None);
             let header = format!("static {ty} h{k}({}) {body}", params.join(", "));
             let callee = if generic {
@@ -641,14 +872,14 @@ impl Writer {
                 format!("h{k}")
             };
             if !params.iter().any(|p| p.ends_with(']')) {
-                self.calls.push((callee, params.len() as u64));
+                self.calls.push((callee, types));
             }
         }
         if self.roll(2) == 0 {
             text += &self.choices();
         }
         let count = 1 + self.roll(3);
-        let fields = (0..count).map(|_| self.pick(&TYPES)).collect::<Vec<_>>();
+        let fields = (0..count).map(|_| self.any()).collect::<Vec<_>>();
         let record = self.roll(2) == 0;
         let method = record && self.roll(2) == 0;
         let writes = method && self.roll(3) > 0;
@@ -661,24 +892,31 @@ impl Writer {
             self.fields(&fields, false);
             self.blocks = vec![vec![]];
             let new = self.declare();
-            let [ty, result] = [(); 2].map(|_| self.pick(&TYPES));
-            self.add(&new, ty, Kind::Word, true);
+            self.getter = self.any();
+            self.result = self.pick(&TYPES);
+            self.add(&new, self.getter, Kind::Word, true);
             let body = self.body(0, 1, None);
+            let (result, ty) = (self.result, self.getter);
             text += &format!("{result} g{k}({ty} {}) const {body}", new.text);
         }
         self.places = shared;
         if method {
             self.fields(&fields, writes);
-            self.calls.push((format!("g{k}"), 1));
+            self.calls.push((format!("g{k}"), vec![self.getter]));
         } else if record {
             text += "};\n";
         }
         let known = (record && !method).then_some(&fields[..]);
-        let params = self.parameters(known, writes).join(", ");
+        let params = self
+            .parameters(known, writes)
+            .into_iter()
+            .map(|(_, text)| text);
+        let params = params.collect::<Vec<_>>().join(", ");
+        self.result = self.any();
+        let result = self.result;
         let count = 1 + self.roll(5);
         let body = self.body(2, count, known);
         let suffix = if method && !writes { " const" } else { "" };
-        let result = self.pick(&TYPES);
         text += &format!("{result} f{k}({params}){suffix} {body}");
         if method {
             text += "};\n";

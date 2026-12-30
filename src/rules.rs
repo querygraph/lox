@@ -247,12 +247,21 @@ pub fn inline(
             );
             def.1.push(alias.clone());
             params.push(alias);
-        } else if let Some((object, member)) = path.split_once('.') {
+        } else if let Some((object, member, access)) = path
+            .split_once('.')
+            .map(|(p, m)| (p, m, r"\."))
+            .or_else(|| path.split_once("->").map(|(p, m)| (p, m, "->")))
+        {
             let pattern = Regex::new(&format!(
-                r"\b{}\s*\.\s*{}\b",
+                r"\b{}\s*{access}\s*{}\b",
                 regex::escape(object),
                 regex::escape(member)
             ))?;
+            aliases.push((pattern, alias.clone()));
+            params.push(alias);
+        } else if let Some(pointer) = path.strip_prefix('*') {
+            // A product cannot have a pointer as its operand.
+            let pattern = Regex::new(&format!(r"\*\s*{}\b", regex::escape(pointer)))?;
             aliases.push((pattern, alias.clone()));
             params.push(alias);
         } else {
@@ -282,6 +291,8 @@ pub fn inline(
     let mut safe = false;
     let receiver = Regex::new(r"\bthis[ \t]*->[ \t]*([A-Za-z_]\w*)")?;
     let old = Regex::new(r"\bold\s*\(\s*this\s*->\s*([A-Za-z_]\w*)\s*\)")?;
+    let entry = Regex::new(r"\bold\s*\(\s*([A-Za-z_]\w*)\s*\)")?;
+    let member = Regex::new(r"(?:\.|->)\s*[A-Za-z_]\w*")?;
     for line in rules {
         ensure!(!line.contains("lox_head_"), "reserved loop state name");
         if line.starts_with("invariant ")
@@ -305,6 +316,33 @@ pub fn inline(
                 .any(|own| line.contains(own)),
             "reserved contract alias"
         );
+        // A reader takes a plain name in a postcondition as the value after
+        // the call, which this logic does not have.
+        let ensures = line.starts_with("ensures ");
+        let plain = entry.replace_all(line, |caps: &regex::Captures<'_>| {
+            if ensures && target.formals.contains(&caps[1].to_owned()) {
+                " ".into()
+            } else {
+                caps[0].to_owned()
+            }
+        });
+        // `this->x` and `p.x` are not the parameter x.
+        let free = member.replace_all(&plain, " ");
+        let words = free.split(|c: char| c != '_' && !c.is_ascii_alphanumeric());
+        if ensures
+            && let Some(x) = words
+                .into_iter()
+                .find(|w| target.changed.iter().any(|x| x == w))
+        {
+            bail!("the body can change {x}, write old({x}) for its value before the call");
+        }
+        let line = &entry.replace_all(line, |caps: &regex::Captures<'_>| {
+            if ensures && target.formals.contains(&caps[1].to_owned()) {
+                format!("({})", &caps[1])
+            } else {
+                caps[0].to_owned()
+            }
+        });
         let mut line = if state {
             let post = line.starts_with("ensures ");
             let slot = |caps: &regex::Captures<'_>| {
@@ -475,6 +513,9 @@ pub fn inline(
         .parse(&cpp, |root, _| frontend::select(root, &targets))
         .context("invalid rule")?;
     let spec = terms.remove(0);
+    if let Some(why) = spec.obligations.iter().find_map(|o| o.outside()) {
+        bail!("invalid rule: {why}");
+    }
     ensure!(
         spec.inputs.len() == inputs.len() + outputs.len()
             && spec

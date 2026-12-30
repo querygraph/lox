@@ -6,6 +6,9 @@ use lox::evaluate;
 
 const LITERAL_LIMIT: u16 = 128;
 const SYMBOLIC_LIMIT: u16 = 8;
+/// Undefined behavior at the end of a path.
+const UNREACHABLE: &str = "control must not reach unreachable code";
+const MISSING: &str = "a function with a result must return one";
 
 #[derive(Clone, Copy)]
 struct Cycle<'a> {
@@ -15,6 +18,8 @@ struct Cycle<'a> {
     base: usize,
     count: u16,
     symbolic: u16,
+    /// The test follows the body.
+    late: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -50,13 +55,16 @@ impl Each<'_> {
 
 #[derive(Clone, Copy)]
 enum Task<'a> {
-    FinishStep,
+    /// The end of a round of the loop with an invariant.
+    Round(Cycle<'a>),
     Do(Entity<'a>),
     Leave(usize),
     Test(Cycle<'a>),
     Latch(Cycle<'a>),
     Range(Each<'a>),
     Visit(Each<'a>),
+    /// The end of a switch, and the number of names outside of it.
+    End(usize),
 }
 
 pub(super) fn operator(node: Entity, x: Entity, y: Entity) -> Result<String> {
@@ -83,7 +91,7 @@ pub(super) fn operator(node: Entity, x: Entity, y: Entity) -> Result<String> {
     Ok(ops[0].get_spelling())
 }
 
-fn constant(x: Expr) -> Expr {
+pub(super) fn constant(x: Expr) -> Expr {
     match evaluate::run(&x, &[]) {
         Some(k) => Expr::lit(x.bits, k),
         None => x,
@@ -95,20 +103,78 @@ fn schedule<'a>(tasks: &mut Vec<Task<'a>>, c: Cycle<'a>) {
     tasks.push(Task::Do(c.body));
 }
 
-pub(super) fn check_size(x: &Expr) -> Result<()> {
+pub(super) fn size(x: &Expr) -> Result<usize> {
     let mut work = vec![(x, 0)];
     let mut count = 0;
     while let Some((x, d)) = work.pop() {
         count += 1;
         ensure!(
             d < 160 && count < 16384,
-            "symbolic expression exceeds the expansion limit"
+            Limit("symbolic expression exceeds the expansion limit")
         );
         if let lox::ir::Term::App(_, xs) = &x.term {
             work.extend(xs.iter().map(|v| (v, d + 1)));
         }
     }
-    Ok(())
+    Ok(count)
+}
+
+pub(super) fn check_size(x: &Expr) -> Result<()> {
+    size(x).map(|_| ())
+}
+
+/// The statements of a switch. Control enters at a label and runs on to
+/// the end, past the labels in between.
+struct Arms<'a> {
+    stmts: Vec<Entity<'a>>,
+    /// Values and the statement each group of them leads to.
+    cases: Vec<(Vec<Entity<'a>>, usize)>,
+    default: Option<usize>,
+}
+
+/// Is there a label of the enclosing switch inside of this statement?
+fn labeled(e: Entity) -> bool {
+    match e.get_kind() {
+        K::CaseStmt | K::DefaultStmt => true,
+        K::SwitchStmt | K::LambdaExpr => false,
+        _ => e.get_children().into_iter().any(labeled),
+    }
+}
+
+fn arms(body: Entity<'_>) -> Result<Arms<'_>> {
+    ensure!(
+        body.get_kind() == K::CompoundStmt,
+        "expected a block after switch"
+    );
+    let (mut stmts, mut cases, mut default) = (vec![], vec![], None);
+    for mut s in body.get_children() {
+        let mut values = vec![];
+        loop {
+            let parts = s.get_children();
+            s = match (s.get_kind(), &parts[..]) {
+                (K::CaseStmt, [value, rest]) => {
+                    values.push(*value);
+                    *rest
+                }
+                (K::DefaultStmt, [rest]) => {
+                    default = Some(stmts.len());
+                    *rest
+                }
+                (K::CaseStmt | K::DefaultStmt, _) => bail!("unsupported range of cases"),
+                _ => break,
+            };
+        }
+        ensure!(!labeled(s), "case inside of another statement");
+        if !values.is_empty() {
+            cases.push((values, stmts.len()));
+        }
+        stmts.push(s);
+    }
+    Ok(Arms {
+        stmts,
+        cases,
+        default,
+    })
 }
 
 impl<'a> Lower<'a, '_> {
@@ -269,10 +335,27 @@ impl<'a> Lower<'a, '_> {
         bindings: Bindings<'a>,
         depth: u16,
     ) -> Result<Expr> {
-        ensure!(depth < 80, "too many symbolic branches");
-        let (left, right) = (self.under(c.clone()), self.under(c.clone().not_bit()));
-        let a = self.nested(|| left.execute(yes, bindings.clone(), depth + 1))?;
-        let b = self.nested(|| right.execute(no, bindings, depth + 1))?;
+        self.select(vec![(c, yes)], no, bindings, depth)
+    }
+
+    /// Run the tasks behind the last test that holds, or the other ones.
+    fn select(
+        &self,
+        mut choices: Vec<(Expr, Vec<Task<'a>>)>,
+        other: Vec<Task<'a>>,
+        bindings: Bindings<'a>,
+        depth: u16,
+    ) -> Result<Expr> {
+        let Some((c, yes)) = choices.pop() else {
+            return self.execute(other, bindings, depth);
+        };
+        ensure!(depth < 80, Limit("too many symbolic branches"));
+        let first = bindings.clone();
+        let (a, b) = self.either(
+            &c,
+            |s| s.nested(|| s.execute(yes, first, depth + 1)),
+            |s| s.nested(|| s.select(choices, other, bindings, depth + 1)),
+        )?;
         ensure!(a.bits == b.bits, "inconsistent branch types");
         let result = Expr::branch(c, a, b);
         check_size(&result)?;
@@ -282,33 +365,76 @@ impl<'a> Lower<'a, '_> {
     // For a guarded scalar assignment only one slot can change. Join it
     // here instead of replicating the entire remaining loop on both arms.
     // The right-hand side's safety checks still belong to the taken arm.
-    fn join_assignment(
+    fn join_assignment(&self, test: &Expr, stmt: Entity<'a>, bindings: &mut Bindings<'a>) -> bool {
+        let parts = stmt.get_children();
+        let (K::BinaryOperator, [lhs, rhs]) = (stmt.get_kind(), &parts[..]) else {
+            return false;
+        };
+        let plain = lhs.get_kind() == K::DeclRefExpr
+            && operator(stmt, *lhs, *rhs).is_ok_and(|op| op == "=");
+        let slot = bindings.slot(*lhs).ok().filter(|_| plain);
+        let Some((slot, Data::Scalar(old))) = slot.map(|i| (i, bindings[i].1.clone())) else {
+            return false;
+        };
+        let joined = self.attempt(|| {
+            self.under(test.clone()).write(stmt, bindings)?;
+            let Data::Scalar(new) = &mut bindings[slot].1 else {
+                unreachable!()
+            };
+            *new = Expr::branch(test.clone(), new.clone(), old.clone());
+            check_size(new)
+        });
+        if joined.is_err() {
+            bindings[slot].1 = Data::Scalar(old);
+        }
+        joined.is_ok()
+    }
+
+    /// An arbitrary round of the loop with an invariant, and what follows
+    /// the last one.
+    fn rounds(
         &self,
-        test: &Expr,
-        stmt: Entity<'a>,
-        bindings: &mut Bindings<'a>,
-    ) -> Result<bool> {
-        if stmt.get_kind() != K::BinaryOperator {
-            return Ok(false);
+        c: Cycle<'a>,
+        tasks: Vec<Task<'a>>,
+        mut bindings: Bindings<'a>,
+        depth: u16,
+    ) -> Result<Expr> {
+        let here = self.under(self.begin_induction(&mut bindings)?);
+        let mut round = tasks.clone();
+        round.push(Task::Round(c));
+        round.push(Task::Do(c.body));
+        if c.late {
+            return here.execute(round, bindings, depth);
         }
-        let [lhs, rhs] = stmt.get_children()[..] else {
-            return Ok(false);
+        let test = here.expression(c.test, &bindings)?;
+        ensure!(test.bits == 1, "expected Boolean loop condition");
+        let exits = || self.inputs.exits.borrow().len();
+        let (before, mut after) = (exits(), 0);
+        let first = bindings.clone();
+        let (a, b) = here.either(
+            &test,
+            |s| {
+                let a = s.nested(|| s.execute(round, first, depth + 1))?;
+                after = exits();
+                Ok(a)
+            },
+            |s| s.nested(|| s.execute(tasks, bindings, depth + 1)),
+        )?;
+        // Without an exit from the body only the last test ends the loop.
+        let result = if after > before {
+            Expr::branch(test, a, b)
+        } else {
+            b
         };
-        if lhs.get_kind() != K::DeclRefExpr || operator(stmt, lhs, rhs)? != "=" {
-            return Ok(false);
-        }
-        let slot = bindings.slot(lhs)?;
-        let Data::Scalar(old) = &bindings[slot].1 else {
-            return Ok(false);
-        };
-        let old = old.clone();
-        self.under(test.clone()).write(stmt, bindings)?;
-        let Data::Scalar(new) = &mut bindings[slot].1 else {
-            unreachable!()
-        };
-        *new = Expr::branch(test.clone(), new.clone(), old);
-        check_size(new)?;
-        Ok(true)
+        check_size(&result)?;
+        Ok(result)
+    }
+
+    /// Control does not get here in a defined execution, so the value does
+    /// not matter.
+    fn stop(&self, reason: &str) -> Result<Expr> {
+        self.require(Expr::lit(1, 0), reason);
+        Ok(Expr::lit(self.result_bits()?, 0))
     }
 
     fn execute(
@@ -319,14 +445,31 @@ impl<'a> Lower<'a, '_> {
     ) -> Result<Expr> {
         while let Some(task) = tasks.pop() {
             let budget = self.budget.get();
-            ensure!(budget > 0, "execution exceeds the symbolic step budget");
+            ensure!(
+                budget > 0,
+                Limit("execution exceeds the symbolic step budget")
+            );
             self.budget.set(budget - 1);
             let stmt = match task {
-                Task::FinishStep => {
+                Task::Round(mut c) => {
+                    self.leave(&mut bindings, c.base);
+                    if let Some(step) = c.step.take() {
+                        tasks.push(Task::Round(c));
+                        tasks.push(Task::Do(step));
+                        continue;
+                    }
+                    if c.late {
+                        c.late = false;
+                        let test = self.expression(c.test, &bindings)?;
+                        let mut yes = tasks.clone();
+                        yes.push(Task::Round(c));
+                        return self.fork(test, yes, tasks, bindings, depth);
+                    }
+                    // The value of a round that goes on does not matter.
                     self.end_induction(&bindings)?;
-                    return Ok(Expr::lit(1, 1));
+                    return Ok(Expr::lit(self.result_bits()?, 0));
                 }
-                Task::Leave(n) => {
+                Task::Leave(n) | Task::End(n) => {
                     self.leave(&mut bindings, n);
                     continue;
                 }
@@ -403,6 +546,10 @@ impl<'a> Lower<'a, '_> {
             let children = stmt.get_children();
             match stmt.get_kind() {
                 K::NullStmt => (),
+                K::UnexposedStmt => tasks.push(Task::Do(admit::advised(stmt)?)),
+                K::CallExpr if builtin::unreachable(stmt) => {
+                    return self.stop(UNREACHABLE);
+                }
                 K::CallExpr => {
                     let slot = self.standard_update(stmt, &mut bindings)?;
                     ensure!(
@@ -456,7 +603,7 @@ impl<'a> Lower<'a, '_> {
                         && tasks
                             .iter()
                             .any(|t| matches!(t, Task::Range(_) | Task::Latch(_)))
-                        && self.join_assignment(&test, children[1], &mut bindings)?
+                        && self.join_assignment(&test, children[1], &mut bindings)
                     {
                         continue;
                     }
@@ -471,6 +618,42 @@ impl<'a> Lower<'a, '_> {
                         Some(0) => (),
                         _ => return self.fork(test, yes, tasks, bindings, depth),
                     }
+                }
+                K::SwitchStmt => {
+                    let [value, body] = children[..] else {
+                        bail!("unsupported switch initializer")
+                    };
+                    admit::header(stmt, value, value, body)?;
+                    let sign = value.get_type().is_some_and(signed);
+                    let value = promoted(sign, self.expression(value, &bindings)?);
+                    let arms = arms(body)?;
+                    tasks.push(Task::End(bindings.len()));
+                    let from = |first: usize| {
+                        let mut tasks = tasks.clone();
+                        tasks.extend(arms.stmts[first..].iter().rev().copied().map(Task::Do));
+                        tasks
+                    };
+                    let mut other = arms.default.map_or(tasks.clone(), from);
+                    let mut choices = vec![];
+                    for (labels, first) in &arms.cases {
+                        let mut test = Expr::lit(1, 0);
+                        for label in labels {
+                            let label = self.expression(*label, &Bindings::default())?;
+                            let same = binary("==", 1, value.clone(), promoted(sign, label))
+                                .map_err(anyhow::Error::msg)?;
+                            test = Expr::branch(test, Expr::lit(1, 1), constant(same));
+                        }
+                        match evaluate::run(&test, &[]) {
+                            Some(0) => (),
+                            Some(_) => other = from(*first),
+                            None => choices.push((test, from(*first))),
+                        }
+                    }
+                    if !choices.is_empty() {
+                        choices.reverse();
+                        return self.select(choices, other, bindings, depth);
+                    }
+                    tasks = other;
                 }
                 K::ForRangeStmt => {
                     let [item, range, body] = children[..] else {
@@ -518,17 +701,7 @@ impl<'a> Lower<'a, '_> {
                         (K::DoStmt, [body, test]) => (*test, None, *body),
                         _ => bail!("expected a while, do or complete for loop"),
                     };
-                    if self.stack.len() == 1 && self.inputs.plan.is_some() {
-                        let (iterate, exit) = self.begin_induction(&mut bindings, test)?;
-                        let mut proof = vec![Task::FinishStep];
-                        if let Some(step) = step {
-                            proof.push(Task::Do(step));
-                        }
-                        proof.push(Task::Do(body));
-                        self.under(iterate)
-                            .execute(proof, bindings.clone(), depth)?;
-                        return self.under(exit).execute(tasks, bindings, depth);
-                    }
+                    let late = stmt.get_kind() == K::DoStmt;
                     let c = Cycle {
                         test,
                         step,
@@ -536,25 +709,35 @@ impl<'a> Lower<'a, '_> {
                         base: bindings.len(),
                         count: 0,
                         symbolic: 0,
+                        late,
                     };
-                    if stmt.get_kind() == K::DoStmt {
+                    if self.inductive(stmt) {
+                        return self.rounds(c, tasks, bindings, depth);
+                    }
+                    if late {
                         schedule(&mut tasks, c);
                     } else {
                         tasks.push(Task::Test(c));
                     }
                 }
                 K::BreakStmt | K::ContinueStmt => {
+                    let again = stmt.get_kind() == K::ContinueStmt;
                     let i = tasks
                         .iter()
-                        .rposition(|t| matches!(t, Task::Latch(_) | Task::Range(_)))
-                        .context("jump outside a loop")?;
+                        .rposition(|t| match t {
+                            Task::Latch(_) | Task::Range(_) | Task::Round(_) => true,
+                            Task::End(_) => !again,
+                            _ => false,
+                        })
+                        .context("jump outside a loop or a switch")?;
                     let base = match tasks[i] {
-                        Task::Latch(c) => c.base,
+                        Task::Latch(c) | Task::Round(c) => c.base,
                         Task::Range(c) => c.base,
+                        Task::End(base) => base,
                         _ => unreachable!(),
                     };
                     self.leave(&mut bindings, base);
-                    tasks.truncate(i + usize::from(stmt.get_kind() == K::ContinueStmt));
+                    tasks.truncate(i + usize::from(again));
                 }
                 K::BinaryOperator | K::CompoundAssignOperator | K::UnaryOperator => {
                     self.write(stmt, &mut bindings)?
@@ -566,6 +749,8 @@ impl<'a> Lower<'a, '_> {
             self.finish(&mut bindings);
             return Ok(Expr::lit(1, 1));
         }
-        bail!("missing return")
+        let name = self.stack.last().and_then(Entity::get_name);
+        ensure!(name.as_deref() != Some("main"), "missing return");
+        self.stop(MISSING)
     }
 }

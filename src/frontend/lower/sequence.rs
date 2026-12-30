@@ -141,7 +141,7 @@ fn shape(t: Type<'_>) -> Result<Option<Shape>> {
     }))
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Sequence {
     shape: Shape,
     items: Vec<Expr>,

@@ -81,6 +81,9 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
             exit,
         );
         assert_eq!(report["format"], "lox-assessment-1");
+        assert_eq!(report["lox"]["version"], env!("CARGO_PKG_VERSION"));
+        let commit = &report["lox"]["commit"];
+        assert!(commit.is_null() || commit.as_str().is_some_and(|c| c.len() == 40));
         assert_eq!(report["verdicts"]["format"], "verdicts-1");
         assert_eq!(report["functions"].as_array().unwrap().len(), 1);
         assert_eq!(report["functions"][0]["id"], "limit");
@@ -113,28 +116,59 @@ fn rox_editor_verifies_the_current_buffer_and_recovers_after_repair() {
     }
 }
 
+/// Rox compares reports that say which Lox made them. It withholds a proof of
+/// an inline contract from any other one, since versions before 0.1.1 could
+/// misread a contract. Portable verdicts cannot name the Lox.
 fn check_rox_reports(dir: &Path, rox: &Path, function: &str) {
     for state in ["before", "edited", "restored"] {
         let folder = dir.join(state);
-        let report: Value =
+        let mut report: Value =
             serde_json::from_slice(&fs::read(folder.join("report.json")).unwrap()).unwrap();
-        fs::write(
-            folder.join("verdicts.json"),
-            serde_json::to_vec(&report["verdicts"]).unwrap(),
-        )
-        .unwrap();
+        let save = |name: &str, value: &Value| {
+            fs::write(folder.join(name), serde_json::to_vec(value).unwrap()).unwrap();
+        };
+        save("verdicts.json", &report["verdicts"]);
+        let lox = report.as_object_mut().unwrap().remove("lox").unwrap();
+        assert_eq!(lox["version"], env!("CARGO_PKG_VERSION"));
+        save("unversioned.json", &report);
     }
-    for name in ["report.json", "verdicts.json"] {
+    for name in ["report.json", "unversioned.json", "verdicts.json"] {
         let input = |state: &str| dir.join(state).join(name);
-        let work = json_output(Command::new(rox).arg("work").arg(input("edited")), 0);
-        assert_eq!(work["format"], "rox-work-1");
-        assert_eq!(work["tool"], "lox");
-        assert_eq!(work["items"][0]["function"], function);
-        assert_eq!(work["items"][0]["verdict"], "refuted");
-        if name == "report.json" {
-            assert_eq!(work["scope"]["format"], "lox-assessment-1");
+        let work = |state: &str| {
+            let work = json_output(Command::new(rox).arg("work").arg(input(state)), 0);
+            assert_eq!(work["format"], "rox-work-1");
+            assert_eq!(work["tool"], "lox");
+            if name != "verdicts.json" {
+                assert_eq!(work["scope"]["format"], "lox-assessment-1");
+            }
+            work
+        };
+        let edited = work("edited");
+        assert_eq!(edited["items"][0]["function"], function);
+        assert_eq!(edited["items"][0]["verdict"], "refuted");
+        let known = name == "report.json";
+        if !known {
+            let before = work("before");
+            let item = &before["items"][0];
+            assert_eq!(item["function"], function);
+            assert_eq!(item["verdict"], "unknown");
+            let why = item["why"].as_array().unwrap();
+            assert!(
+                why.iter()
+                    .any(|w| w["message"].as_str().unwrap().contains("to be repeated")),
+                "{item}"
+            );
         }
-        for (state, exit, lost) in [("edited", 1, 2), ("restored", 0, 0)] {
+        // Each example has a function verdict and exactly one rule.
+        for (state, exit, lost, withheld) in [
+            ("edited", 1, 2, vec!["before"]),
+            ("restored", 0, 0, vec!["before", "after"]),
+        ] {
+            let (exit, lost, withheld) = if known {
+                (exit, lost, vec![])
+            } else {
+                (2, 0, withheld)
+            };
             let result = json_output(
                 Command::new(rox)
                     .arg("compare")
@@ -145,8 +179,18 @@ fn check_rox_reports(dir: &Path, rox: &Path, function: &str) {
             assert_eq!(result["format"], "rox-compare-1");
             assert_eq!(result["tool"], "lox");
             assert_eq!(result["passed"], exit == 0);
-            // Each example has a function verdict and exactly one rule.
             assert_eq!(result["lost"], lost);
+            let none = vec![];
+            let found = result["withheld"].as_array().unwrap_or(&none);
+            let sides = found.iter().map(|w| w["side"].as_str().unwrap());
+            assert_eq!(sides.collect::<Vec<_>>(), withheld, "{result}");
+            for w in found {
+                assert_eq!(w["function"], function);
+                assert!(w["message"].as_str().unwrap().contains("to be repeated"));
+            }
+            if !known {
+                assert_eq!(result["gained"], 0);
+            }
         }
     }
 }

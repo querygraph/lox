@@ -173,6 +173,43 @@ pub(super) fn field(f: Entity) -> Result<()> {
     attributes(owner, RECORD, "record")
 }
 
+/// Does this enumeration have all values of its underlying type?
+pub(super) fn fixed(d: Entity) -> bool {
+    let tokens = d.get_range().map(|r| r.tokenize()).unwrap_or_default();
+    let mut depth = 0;
+    let mut named = d.is_scoped();
+    for t in tokens {
+        match t.get_spelling().as_str() {
+            "[" | "(" => depth += 1,
+            "]" | ")" => depth -= 1,
+            "{" | ";" => break,
+            ":" if depth == 0 => named = true,
+            _ => (),
+        }
+    }
+    named
+}
+
+/// The statement behind an attribute that only advises the compiler.
+/// libclang does not list such an attribute.
+pub(super) fn advised(stmt: Entity<'_>) -> Result<Entity<'_>> {
+    let [inner] = stmt.get_children()[..] else {
+        bail!("unsupported statement")
+    };
+    let limit = span(inner)?.0;
+    let tokens = stmt.get_range().context("statement range")?.tokenize();
+    let before = tokens.iter().take_while(|t| offset(t) < limit);
+    let text = before.map(Token::get_spelling).collect::<String>();
+    ensure!(
+        matches!(
+            text.as_str(),
+            "[[fallthrough]]" | "[[likely]]" | "[[unlikely]]"
+        ),
+        "unsupported statement"
+    );
+    Ok(inner)
+}
+
 pub(super) fn offset(t: &Token) -> u32 {
     t.get_location().get_file_location().offset
 }
@@ -201,7 +238,7 @@ pub(super) fn header(stmt: Entity, first: Entity, last: Entity, body: Entity) ->
     let text = text.iter().map(String::as_str).collect::<Vec<_>>();
     let open = match text[..] {
         ["if", "constexpr", "(", ..] => 3,
-        ["if" | "while" | "for", "(", ..] => 2,
+        ["if" | "while" | "for" | "switch", "(", ..] => 2,
         _ => bail!("unsupported form of a control statement"),
     };
     let after = span(last)?.1;
@@ -264,8 +301,9 @@ pub(super) fn conversion(node: Entity) -> Result<()> {
     for r in refs {
         ensure!(
             r.get_reference()
-                .and_then(|d| d.get_typedef_underlying_type())
-                .is_some_and(|t| width(t).is_ok()),
+                .is_some_and(|d| d.get_kind() == K::EnumDecl
+                    || d.get_typedef_underlying_type()
+                        .is_some_and(|t| width(t).is_ok())),
             "unsupported type in a cast, use static_cast"
         );
     }

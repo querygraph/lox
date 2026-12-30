@@ -52,3 +52,15 @@ pub forceHigh : (x r : Bit) → Same (sel x off r) on → (Same x on × Same r o
 forceHigh on r p = (same, p)
 forceHigh off off p = (p, p)
 forceHigh off on p = (p, same)
+
+-- A guard can be proved to imply each conjunct on its own.
+pub both : (g x y : Bit) → Same (sel g on x) on → Same (sel g on y) on → Same (sel g on (sel y off x)) on
+both off x y p q = same
+both on x on p q = p
+both on x off p q = q
+
+-- A second condition joins the guard.
+pub curry : (g x y : Bit) → Same (sel (sel x off g) on y) on → Same (sel g on (sel x on y)) on
+curry off x y p = same
+curry on off y p = same
+curry on on y p = p

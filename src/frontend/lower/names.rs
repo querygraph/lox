@@ -664,7 +664,8 @@ pub fn close<'a>(root: Entity<'a>, used: Vec<Entity<'a>>) -> Result<()> {
                 let name = d.get_name().unwrap_or_default();
                 let (at, _) = span(d)?;
                 ensure!(
-                    MACROS.iter().any(|(n, _, _)| *n == name)
+                    name == "__builtin_bswap64" // It is in the declarations for Clang.
+                        || MACROS.iter().any(|(n, _, _)| *n == name)
                         || !ranges.iter().any(|(lo, hi)| (*lo..*hi).contains(&at)),
                     foreign("macro", &name)
                 );

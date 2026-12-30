@@ -263,7 +263,7 @@ unsigned tally(unsigned n) {
         "tally",
         "unknown",
     );
-    assess(&src.replace("++count;", "break;"), "tally", "unknown");
+    assess(&src.replace("++count;", "break;"), "tally", "open");
 }
 
 #[test]
@@ -694,6 +694,7 @@ unsigned bad(unsigned x) { return x + 1u; }
     );
     assert_eq!(replay["status"], "checked");
     assert_eq!(replay["verified"], "positive");
+    assert_eq!(replay["commit_known"], replay["lox"]["commit"].is_string());
     assert_eq!(
         run(dir, &["verify", "case.cpp", "positive"], 2)["status"],
         "inconclusive"
@@ -878,7 +879,7 @@ unsigned indirect(unsigned *p) { return *p; }
     assert_eq!(data["proof"], false);
     assert_eq!(
         data["counts"],
-        json!({"word":1,"conditional":1,"safety":1,"state":0,"unsupported":1})
+        json!({"word":1,"conditional":1,"safety":1,"state":0,"some_inputs":0,"unsupported":1})
     );
     assert!(
         data["rows"][1]["obligations"][0]
@@ -1199,7 +1200,7 @@ fn range_for_uses_live_items_stop_conditions_and_a_checked_prefix() {
     let invalidated = assess(
         &source.replace("answer = v;", "xs.push_back(1u); answer = v;"),
         "first",
-        "unknown",
+        "open",
     );
     assert!(
         invalidated["message"]
@@ -1371,4 +1372,189 @@ __attribute__((weak)) unsigned replaceable(unsigned x) { return x; }
         "f",
         "proved",
     );
+}
+
+#[test]
+#[ignore = "requires native FTLC and AnTT"]
+fn switches_enumerations_and_compiler_functions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [switches, enumerations, builtins] = [
+        include_str!("cpp/switches.cpp"),
+        include_str!("cpp/enumerations.cpp"),
+        include_str!("cpp/builtins.cpp"),
+    ];
+    let names = [
+        "choose",
+        "runs_on",
+        "default_first",
+        "in_a_loop",
+        "by_character",
+        "by_long",
+        "scopes",
+        "no_default",
+        "marked",
+    ];
+    group(tmp.path(), switches, &names);
+    native(tmp.path());
+    let names = [
+        "rank",
+        "sign",
+        "below_zero",
+        "promoted",
+        "lowest",
+        "ordered",
+        "Lamp::set",
+        "Lamp::bright",
+        "listed",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    group(dir.path(), enumerations, &names);
+    native(dir.path());
+    let names = [
+        "lowest",
+        "leading",
+        "lowest_long",
+        "leading_long",
+        "ones",
+        "single",
+        "reversed",
+        "restored",
+        "clamp",
+        "in_part",
+        "short_circuit",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let data = group(dir.path(), builtins, &names);
+    native(dir.path());
+    // A result for some inputs says for which.
+    let rows = data["functions"].as_array().unwrap();
+    for (name, given) in [
+        ("in_part", "requires x < 8u"),
+        ("short_circuit", "requires x != 3u"),
+    ] {
+        let row = rows.iter().find(|r| r["id"] == name).unwrap();
+        assert_eq!(row["given"], json!([given]));
+    }
+    // The reason is empty if the function returns a wrong result.
+    for (source, name, old, new, reason) in [
+        (
+            switches,
+            "choose",
+            "case 2: return 7",
+            "case 3: return 7",
+            "",
+        ),
+        (
+            switches,
+            "runs_on",
+            "++y; [[fallthrough]];",
+            "++y; break;",
+            "",
+        ),
+        (
+            switches,
+            "default_first",
+            "case 1: ++y; break;",
+            "case 1: ++y;",
+            "",
+        ),
+        (
+            switches,
+            "in_a_loop",
+            "case 0: continue;",
+            "case 0: break;",
+            "",
+        ),
+        (switches, "by_long", "case 1ul << 32:", "case 0:", ""),
+        (switches, "scopes", "case 4: x += y;", "case 4: x -= y;", ""),
+        (
+            switches,
+            "no_default",
+            "requires x <= 1u",
+            "requires x <= 2u",
+            "must return one",
+        ),
+        (
+            switches,
+            "marked",
+            "requires x < 3u",
+            "requires x < 4u",
+            "unreachable code",
+        ),
+        (
+            enumerations,
+            "rank",
+            "requires c <= 1 || c == 9",
+            "requires c <= 9",
+            "must return one",
+        ),
+        (
+            enumerations,
+            "sign",
+            "_cast<Color>(-2)",
+            "_cast<Color>(-1)",
+            "",
+        ),
+        (enumerations, "below_zero", "s == -1", "s == light", ""),
+        (enumerations, "ordered", "return a < b", "return a <= b", ""),
+        (
+            enumerations,
+            "Lamp::set",
+            "? Color::blue",
+            "? Color::green",
+            "",
+        ),
+        (
+            builtins,
+            "lowest",
+            "//@ requires x != 0u\n",
+            "",
+            "nonzero argument",
+        ),
+        (
+            builtins,
+            "leading",
+            "return __builtin_clz(x)",
+            "return __builtin_ctz(x)",
+            "",
+        ),
+        (builtins, "ones", "popcount(x & 15)", "popcount(x & 31)", ""),
+        (builtins, "reversed", "bswap32(x)", "bswap32(x + 1)", ""),
+        (
+            builtins,
+            "clamp",
+            "expect(x < 10, 1)",
+            "expect(x < 9, 1)",
+            "",
+        ),
+        // An error within the model comes before an input outside of it.
+        (
+            &builtins.replace("//@ requires x < 8u\n", ""),
+            "in_part",
+            "return x * 2",
+            "return x * 3",
+            "",
+        ),
+    ] {
+        assert!(source.contains(old), "{old}");
+        let row = assess(&source.replacen(old, new, 1), name, "refuted");
+        let violated = row["example"]["violated"].as_str().unwrap_or_default();
+        assert!(
+            violated.contains(reason) && violated.is_empty() == reason.is_empty(),
+            "{row}"
+        );
+    }
+    for (name, old, new, input) in [
+        ("in_part", "requires x < 8u", "requires x < 9u", 8),
+        ("short_circuit", "requires x != 3u", "requires x < 9u", 3),
+    ] {
+        assert!(builtins.contains(old));
+        let row = assess(&builtins.replacen(old, new, 1), name, "open");
+        assert_eq!(row["bound_example"]["inputs"], json!([input]));
+        let message = row["message"].as_str().unwrap();
+        assert!(
+            message.contains("outside of the model: volatile local"),
+            "{row}"
+        );
+    }
 }

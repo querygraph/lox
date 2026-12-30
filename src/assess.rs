@@ -257,16 +257,29 @@ impl Assessment<'_> {
                 .unwrap()
                 .push(json!("all evaluated operations are defined"));
         }
-        let mut example = None;
         let safe = frontend::Obligation::conjunction(checks);
-        if !checks.is_empty() {
-            example = evaluate::witness(&f.inputs, &safe, &Expr::lit(1, 1), rule.guard.as_ref())
-                .map(|(xs, _, _)| xs);
+        let outside = checks.iter().filter(|o| o.outside().is_some()).cloned();
+        let outside = outside.collect::<Vec<_>>();
+        let search = |x: &Expr, y: &Expr, guard: Option<&Expr>| {
+            evaluate::witness(&f.inputs, x, y, guard).map(|(xs, _, _)| xs)
+        };
+        let valid = Expr::lit(1, 1);
+        let mut example = None;
+        // A failure within the model says more than an input it leaves out.
+        if !outside.is_empty() {
+            let within = frontend::Obligation::conjunction(&outside)
+                .both(rule.guard.clone().unwrap_or_else(|| valid.clone()));
+            example = search(&safe, &valid, Some(&within));
+            if example.is_none() && rule.actual != rule.expected {
+                let within = within.both(exit.clone());
+                example = search(&rule.actual, &rule.expected, Some(&within));
+            }
+        }
+        if example.is_none() && !checks.is_empty() {
+            example = search(&safe, &valid, rule.guard.as_ref());
         }
         if example.is_none() && rule.actual != rule.expected {
-            example =
-                evaluate::witness(&f.inputs, &rule.actual, &rule.expected, Some(&result_guard))
-                    .map(|(xs, _, _)| xs);
+            example = search(&rule.actual, &rule.expected, Some(&result_guard));
         }
         fs::create_dir(dir)?;
         let reduce = example.is_some()
@@ -330,6 +343,13 @@ impl Assessment<'_> {
                         ));
                         report["induction"]["failed"] =
                             json!({"state":xs,"condition":o.description});
+                        return Ok(report);
+                    }
+                    if let Some(why) = o.outside() {
+                        report["message"] = json!(format!(
+                            "For {arguments}, control reaches code outside of the model: {why}"
+                        ));
+                        report["bound_example"] = json!({"inputs":xs});
                         return Ok(report);
                     }
                     if o.description == "dynamic sequence read exceeds the observed prefix" {
@@ -632,7 +652,7 @@ fn check(opt: &Options, path: &Path, dir: &Path) -> Result<Value> {
     };
     let verdicts = portable(filename, &rows);
     Ok(
-        json!({"format":"lox-assessment-1","source":digest(&source),"file":filename,"ftlc":version.trim(),"compiler":digest(fs::read(ftlc)?),
+        json!({"format":"lox-assessment-1","lox":producer(),"source":digest(&source),"file":filename,"ftlc":version.trim(),"compiler":digest(fs::read(ftlc)?),
         "libclang":clang::get_version(),"inputs":inputs,"unit":unit,"status":status,"functions":rows,"verdicts":verdicts}),
     )
 }
@@ -670,11 +690,31 @@ pub fn run(opt: &Options) -> Result<()> {
 
 /// Rebuild from the user's source and options. Never execute a path or
 /// compile a project taken from the saved report.
+/// Which Lox made a report. A later version can find that an earlier one read
+/// a contract wrongly.
+fn producer() -> Value {
+    json!({"version":env!("CARGO_PKG_VERSION"),"commit":option_env!("LOX_COMMIT")})
+}
+
+/// Can this Lox repeat an assessment of that one, and are both known to be the
+/// same program? Builds without a commit can differ, also from each other.
+fn same_producer(saved: &Value, current: &Value) -> Result<bool> {
+    let known = saved["commit"].is_string() && current["commit"].is_string();
+    ensure!(
+        saved["version"].is_string()
+            && saved["version"] == current["version"]
+            && (!known || saved["commit"] == current["commit"]),
+        "another version of Lox made this assessment, repeat it"
+    );
+    Ok(known)
+}
+
 pub fn verify(opt: &Options, dir: &Path, mut saved: Value) -> Result<()> {
     ensure!(
         !opt.stdin && !opt.suite && opt.export.is_empty(),
         "unsupported arguments for a saved assessment"
     );
+    let known = same_producer(&saved["lox"], &producer())?;
     replay::validate(dir, &saved)?;
     let path = opt.input.canonicalize()?;
     ensure!(
@@ -682,9 +722,12 @@ pub fn verify(opt: &Options, dir: &Path, mut saved: Value) -> Result<()> {
         "source changed since assessment"
     );
     let temp = tempfile::tempdir()?;
-    let fresh = check(opt, &path, temp.path())?;
+    let mut fresh = check(opt, &path, temp.path())?;
+    // Compared above, where an unknown commit equals nothing.
+    fresh["lox"] = saved["lox"].clone();
     replay::compare(dir, &saved, fresh)?;
     saved["verified"] = json!(dir);
+    saved["commit_known"] = json!(known);
     print_report(opt, &path, &saved)
 }
 
@@ -695,7 +738,9 @@ fn print_report(opt: &Options, path: &Path, report: &Value) -> Result<()> {
         println!("{report}");
     } else {
         if let Some(dir) = report["verified"].as_str() {
-            println!("Reproduced every assessment in {dir}");
+            let known = report["commit_known"] == true;
+            let note = if known { "" } else { ", commit unknown" };
+            println!("Reproduced every assessment in {dir}{note}");
         }
         for r in report["functions"].as_array().unwrap() {
             println!(
@@ -716,4 +761,27 @@ fn print_report(opt: &Options, path: &Path, report: &Value) -> Result<()> {
         }));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_commit_equals_nothing() {
+        let lox = |version: &str, commit: Option<&str>| json!({"version":version,"commit":commit});
+        let ask = |a: &Value, b: &Value| same_producer(a, b).ok();
+        let (a, b) = (lox("0.1.1", Some("a")), lox("0.1.1", Some("b")));
+        let none = lox("0.1.1", None);
+        assert_eq!(ask(&a, &a), Some(true));
+        assert_eq!(ask(&a, &b), None);
+        for (x, y) in [(&none, &none), (&a, &none), (&none, &a)] {
+            assert_eq!(ask(x, y), Some(false));
+        }
+        assert_eq!(ask(&lox("0.1.0", Some("a")), &a), None);
+        assert_eq!(ask(&lox("0.1.0", None), &none), None);
+        // Reports before 0.1.1 do not say who made them.
+        assert_eq!(ask(&Value::Null, &none), None);
+        assert_eq!(ask(&Value::Null, &Value::Null), None);
+    }
 }

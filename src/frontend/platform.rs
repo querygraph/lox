@@ -38,6 +38,7 @@ pub(super) const MACROS: &[(&str, &str, &str)] = &[
 
 /// Built-in types, their bits, and whether they have a sign.
 const BUILTIN: &[(&str, u8, bool)] = &[
+    ("bool", 8, false),
     ("char", 8, true),
     ("short", 16, true),
     ("int", 32, true),
@@ -56,7 +57,11 @@ const SIZED: &[&str] = &[
 
 /// Macros of FTLC's headers that a program can use and Apple's headers do
 /// not define. Clang could not read such a program without them.
-const EXTRA: [(&str, &str); 2] = [("fcntl.h", "O_DIRECT"), ("sys/mman.h", "MADV_HUGEPAGE")];
+const EXTRA: [(&str, &str); 3] = [
+    ("fcntl.h", "O_DIRECT"),
+    ("sys/mman.h", "MADV_HUGEPAGE"),
+    ("sys/mman.h", "MAP_FIXED_NOREPLACE"),
+];
 
 /// A unit that compiles only if a compiler shares our reading.
 pub(super) fn assertions(extra: &[Extra]) -> String {

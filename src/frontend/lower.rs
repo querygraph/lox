@@ -11,9 +11,18 @@ use lox::{
 };
 use std::cell::{Cell, RefCell};
 
+/// The integer type that holds an enumeration, or the type itself.
+fn holder(t: Type<'_>) -> Type<'_> {
+    let t = t.get_canonical_type();
+    let base = (t.get_kind() == TypeKind::Enum)
+        .then(|| t.get_declaration()?.get_enum_underlying_type())
+        .flatten();
+    base.map_or(t, |b| b.get_canonical_type())
+}
+
 fn signed(t: Type) -> bool {
     matches!(
-        t.get_canonical_type().get_kind(),
+        holder(t).get_kind(),
         TypeKind::SChar
             | TypeKind::CharS
             | TypeKind::Short
@@ -23,9 +32,24 @@ fn signed(t: Type) -> bool {
     )
 }
 
+/// The operands of a comparison. An enumeration can come without the
+/// integral promotions, and extending both operands changes no result.
+fn promoted(sign: bool, x: Expr) -> Expr {
+    if x.bits < 32 { cast(32, sign, x) } else { x }
+}
+
 fn width(t: Type) -> Result<u8> {
     let t = t.get_canonical_type();
     ensure!(!t.is_volatile_qualified(), "volatile access");
+    if t.get_kind() == TypeKind::Enum {
+        // Any other enumeration has only the values its enumerators need.
+        ensure!(
+            t.get_declaration().is_some_and(admit::fixed),
+            "enumeration {} without a fixed underlying type",
+            t.get_display_name()
+        );
+    }
+    let t = holder(t);
     match t.get_kind() {
         TypeKind::Bool => Ok(1),
         TypeKind::CharS
@@ -52,11 +76,13 @@ fn width(t: Type) -> Result<u8> {
 }
 
 pub mod admit;
+mod builtin;
 mod constants;
 mod data;
 mod execute;
 mod induction;
 mod sequence;
+mod size;
 mod state;
 use data::{Data, Record};
 pub use sequence::StandardParam;
@@ -83,6 +109,8 @@ pub struct Translation {
     pub domain: Vec<String>,
     /// Names of the parameters, also of those that nothing reads.
     pub formals: Vec<String>,
+    /// Parameters by value that the body may change.
+    pub changed: Vec<String>,
     pub exit: Option<Expr>,
     pub output_signed: bool,
     pub output_void: bool,
@@ -99,6 +127,11 @@ pub struct Obligation {
 }
 
 impl Obligation {
+    /// Why the model says nothing about an input that violates this.
+    pub fn outside(&self) -> Option<&str> {
+        self.description.split_once(OUTSIDE).map(|(_, why)| why)
+    }
+
     /// Keep the depth of the joint goal logarithmic. A loop can generate
     /// thousands of live checks, even when its return value is a literal.
     pub fn conjunction(checks: &[Self]) -> Expr {
@@ -138,9 +171,11 @@ struct ContextInputs<'a> {
     constant_depth: Cell<u8>,
     nesting: Cell<usize>,
     checks: RefCell<Vec<Obligation>>,
-    plan: Option<induction::Plan>,
-    head: RefCell<Option<Vec<Expr>>>,
-    exit: RefCell<Option<Expr>>,
+    plan: Option<induction::Plan<'a>>,
+    /// The frame at the head of the loop with an invariant.
+    head: RefCell<Option<Bindings<'a>>>,
+    /// Where such a function returns.
+    exits: RefCell<Vec<Expr>>,
     assumptions: RefCell<std::collections::BTreeSet<String>>,
     instances: RefCell<std::collections::BTreeSet<String>>,
 }
@@ -162,7 +197,7 @@ impl<'a> ContextInputs<'a> {
             );
             i
         } else {
-            ensure!(fields.len() < 128, "too many record fields");
+            ensure!(fields.len() < 128, Limit("too many record fields"));
             fields.push(Input { path, bits, signed });
             fields.len() - 1
         };
@@ -170,8 +205,25 @@ impl<'a> ContextInputs<'a> {
     }
 }
 
+/// A limit of this translation. Unlike code outside of the fragment, it
+/// ends the work on the whole function.
+#[derive(Debug)]
+struct Limit(&'static str);
+
+impl std::fmt::Display for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Limit {}
+
 /// Every level of the source takes a frame of the host stack.
 const NESTING: usize = 400;
+
+/// An input that violates such a condition proves nothing, since the model
+/// does not say what the function does with it.
+const OUTSIDE: &str = "control must not reach code outside of the model: ";
 
 struct Lower<'a, 's> {
     stack: Vec<Entity<'a>>,
@@ -216,11 +268,62 @@ impl<'a> Lower<'a, '_> {
 
     fn nested<T>(&self, step: impl FnOnce() -> Result<T>) -> Result<T> {
         let depth = self.inputs.nesting.get();
-        ensure!(depth < NESTING, "the body is nested too deeply");
+        ensure!(depth < NESTING, Limit("the body is nested too deeply"));
         self.inputs.nesting.set(depth + 1);
         let result = step();
         self.inputs.nesting.set(depth);
         result
+    }
+
+    /// Forget what a step noted if it fails.
+    fn attempt<T>(&self, step: impl FnOnce() -> Result<T>) -> Result<T> {
+        let all = self.inputs;
+        let (checks, used) = (all.checks.borrow().len(), all.used.borrow().len());
+        let exits = all.exits.borrow().len();
+        let assumptions = all.assumptions.borrow().clone();
+        let instances = all.instances.borrow().clone();
+        let result = step();
+        if result.is_err() {
+            all.checks.borrow_mut().truncate(checks);
+            all.used.borrow_mut().truncate(used);
+            all.exits.borrow_mut().truncate(exits);
+            all.assumptions.replace(assumptions);
+            all.instances.replace(instances);
+        }
+        result
+    }
+
+    /// Follow both sides of a test. If one of them has no model, demand that
+    /// no input gets there. If neither has one, nor does the whole.
+    fn either(
+        &self,
+        test: &Expr,
+        yes: impl FnOnce(&Self) -> Result<Expr>,
+        no: impl FnOnce(&Self) -> Result<Expr>,
+    ) -> Result<(Expr, Expr)> {
+        let left = self.under(test.clone());
+        let right = self.under(test.clone().not_bit());
+        let leave_out = |side: &Self, e: anyhow::Error, bits| {
+            if side.path == self.path {
+                return Err(e);
+            }
+            side.require(Expr::lit(1, 0), &format!("{OUTSIDE}{e:#}"));
+            Ok(Expr::lit(bits, 0))
+        };
+        let a = match left.attempt(|| yes(&left)) {
+            Err(e) if e.is::<Limit>() => return Err(e),
+            a => a,
+        };
+        match (a, right.attempt(|| no(&right))) {
+            (Ok(a), Ok(b)) => Ok((a, b)),
+            (_, Err(e)) if e.is::<Limit>() => Err(e),
+            (Err(e), Err(_)) => Err(e),
+            (Err(e), Ok(b)) => Ok((leave_out(&left, e, b.bits)?, b)),
+            (Ok(a), Err(e)) => {
+                let b = leave_out(&right, e, a.bits)?;
+                Ok((a, b))
+            }
+        }
     }
 
     fn expression(&self, node: Entity<'a>, args: &Bindings<'a>) -> Result<Expr> {
@@ -229,26 +332,18 @@ impl<'a> Lower<'a, '_> {
 
     fn value(&self, node: Entity<'a>, args: &Bindings<'a>) -> Result<Expr> {
         let budget = self.budget.get();
-        ensure!(budget > 0, "word expression is too large");
+        ensure!(budget > 0, Limit("word expression is too large"));
         self.budget.set(budget - 1);
         let kind = node.get_kind();
         let t = node.get_type().context("expression without type")?;
         if kind == K::DeclRefExpr
             && let Some(r) = node.get_reference()
-            && let Some((extended, value)) = r.get_enum_constant_value()
+            && let Some((_, value)) = r.get_enum_constant_value()
         {
-            // libclang extends the sign even for an unsigned type. The
-            // conversion of an enumerator below fills with zeros.
-            let bits = (t.get_sizeof().unwrap_or(0) * 8) as u8;
             let owner = r.get_semantic_parent().context("enumeration")?;
             let base = owner.get_enum_underlying_type();
-            let base = base.context("enumeration type")?;
-            ensure!(
-                matches!(bits, 8 | 16 | 32 | 64) && (extended >= 0 || !signed(base)),
-                "unsupported enum constant"
-            );
             self.inputs.note(owner);
-            return Ok(Expr::lit(bits, value));
+            return Ok(Expr::lit(width(base.context("enumeration type")?)?, value));
         }
         if matches!(
             kind,
@@ -362,12 +457,19 @@ impl<'a> Lower<'a, '_> {
                     return Ok(Expr::lit(1, u64::from((x == y) == (op == "=="))));
                 }
                 let lhs = read(x)?;
+                let known = |k| move |_: &Self| Ok(Expr::lit(1, k));
                 let rhs = match op.as_str() {
-                    "&&" => self.under(lhs.clone()).expression(*y, args)?,
-                    "||" => self.under(lhs.clone().not_bit()).expression(*y, args)?,
+                    "&&" => self.either(&lhs, |s| s.expression(*y, args), known(0))?.0,
+                    "||" => self.either(&lhs, known(1), |s| s.expression(*y, args))?.1,
                     _ => read(y)?,
                 };
-                self.operation(&op, n, lhs, rhs, x.get_type().is_some_and(signed))
+                let sign = x.get_type().is_some_and(signed);
+                let compared = matches!(op.as_str(), "==" | "!=" | "<" | ">" | "<=" | ">=");
+                if compared {
+                    let [lhs, rhs] = [lhs, rhs].map(|x| promoted(sign, x));
+                    return self.operation(&op, n, lhs, rhs, sign);
+                }
+                self.operation(&op, n, lhs, rhs, sign)
             }
             (K::UnaryOperator, [x]) => {
                 let tokens = node.get_range().context("no unary range")?.tokenize();
@@ -376,6 +478,13 @@ impl<'a> Lower<'a, '_> {
                     .context("empty unary expression")?
                     .get_spelling();
                 if op == "*" {
+                    if let Ok(Data::Pointer(object)) = data::lookup(*x, args) {
+                        let Data::Scalar(value) = &**object else {
+                            bail!("expected a pointer to an integer")
+                        };
+                        ensure!(value.bits == n, "inconsistent binding");
+                        return Ok(value.clone());
+                    }
                     let addr = self.pointer(*x, args)?;
                     return self.read_address(args, addr, None, n);
                 }
@@ -394,8 +503,8 @@ impl<'a> Lower<'a, '_> {
             }
             (K::ConditionalOperator, [c, x, y]) => {
                 let c = read(c)?;
-                let x = self.under(c.clone()).expression(*x, args)?;
-                let y = self.under(c.clone().not_bit()).expression(*y, args)?;
+                let read = |e: Entity<'a>| move |s: &Self| s.expression(e, args);
+                let (x, y) = self.either(&c, read(*x), read(*y))?;
                 ensure!(
                     c.bits == 1 && x.bits == n && y.bits == n,
                     "inconsistent conditional"
@@ -420,6 +529,13 @@ impl<'a> Lower<'a, '_> {
                     matches!(direct.get_kind(), K::DeclRefExpr | K::MemberRefExpr),
                     "indirect call"
                 );
+                if direct.get_kind() == K::DeclRefExpr {
+                    let values = node.get_arguments().context("call arguments")?;
+                    if let Some(value) = self.builtin(direct, &values, args)? {
+                        ensure!(value.bits == n, "unknown result of a compiler function");
+                        return Ok(value);
+                    }
+                }
                 let def = direct
                     .get_reference()
                     .and_then(|f| f.get_definition())
@@ -465,6 +581,7 @@ impl<'a> Lower<'a, '_> {
                 ensure!(body.bits == n, "call result width");
                 Ok(body)
             }
+            (K::UnaryExpr, _) => self.size(node, n),
             _ => bail!("unsupported expression {kind:?}"),
         }
     }
@@ -474,6 +591,15 @@ impl<'a> Lower<'a, '_> {
             .last()
             .and_then(|f| f.get_result_type())
             .is_some_and(|t| t.get_canonical_type().get_kind() == TypeKind::Void)
+    }
+
+    /// Width of the result. A function without one yields a constant bit.
+    fn result_bits(&self) -> Result<u8> {
+        if self.void_return() {
+            return Ok(1);
+        }
+        let f = self.stack.last().context("missing function")?;
+        width(f.get_result_type().context("no return type")?)
     }
 
     fn lower(&self, f: Entity<'a>, actuals: Vec<Data>) -> Result<Expr> {
@@ -522,6 +648,34 @@ impl<'a> Lower<'a, '_> {
     }
 }
 
+/// Integer parameters by value that are not only read. No model changes the
+/// others. Everything but the conversion
+/// of a variable to its value counts as a change.
+pub fn changed(f: Entity) -> Vec<String> {
+    fn visit<'a>(e: Entity<'a>, value: bool, found: &mut Vec<Entity<'a>>) {
+        if !value
+            && e.get_kind() == K::DeclRefExpr
+            && let Some(d) = e.get_reference()
+        {
+            found.push(d);
+        }
+        let read = e.get_kind() == K::UnexposedExpr || value && e.get_kind() == K::ParenExpr;
+        for child in e.get_children() {
+            visit(child, read, found);
+        }
+    }
+    let mut found = vec![];
+    visit(f, false, &mut found);
+    let all = f.get_arguments().unwrap_or_default().into_iter();
+    let all = all.filter(|p| {
+        p.get_type().is_some_and(|t| {
+            let t = t.get_canonical_type();
+            !t.is_const_qualified() && width(t).is_ok()
+        }) && found.contains(p)
+    });
+    all.filter_map(|p| p.get_name()).collect()
+}
+
 pub fn analyze(f: Entity) -> Result<Translation> {
     translate(f, None, false)
 }
@@ -546,7 +700,11 @@ pub fn for_rules(
     )
 }
 
-fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Result<Translation> {
+fn translate<'a>(
+    f: Entity<'a>,
+    plan: Option<induction::Plan<'a>>,
+    allow_void: bool,
+) -> Result<Translation> {
     ensure!(
         matches!(f.get_kind(), K::FunctionDecl | K::Method),
         "expected a function or method"
@@ -579,14 +737,17 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         .into_iter()
         .enumerate()
     {
+        let place = format!("parameter {}", i + 1);
+        let first = params.len();
         if p.get_type()
-            .is_some_and(|t| t.get_canonical_type().get_kind() == TypeKind::LValueReference)
+            .map(|t| t.get_canonical_type().get_kind())
+            .is_some_and(|k| matches!(k, TypeKind::LValueReference | TypeKind::Pointer))
         {
             // The body cannot read a parameter without a name.
             let name = p.get_name().filter(|n| !n.is_empty());
             domain.push(format!(
                 "{} denotes a live, initialized object with stable contents",
-                name.unwrap_or_else(|| format!("parameter {}", i + 1))
+                name.unwrap_or_else(|| place.clone())
             ));
         }
         if let Some((seq, formal)) = sequence::parameter(p, &mut params)? {
@@ -601,6 +762,9 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         } else {
             actuals.push(data::parameter(p, &mut params)?);
         }
+        for x in params[first..].iter_mut().filter(|x| x.path.is_empty()) {
+            x.path.clone_from(&place);
+        }
         ensure!(params.len() <= 128, "too many arguments");
     }
     let ctx = ContextInputs {
@@ -613,7 +777,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         checks: RefCell::new(vec![]),
         plan,
         head: RefCell::new(None),
-        exit: RefCell::new(None),
+        exits: RefCell::new(vec![]),
         assumptions: RefCell::new(Default::default()),
         instances: RefCell::new(Default::default()),
     };
@@ -631,8 +795,13 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
     // the operands of a subtraction must not also exchange their meanings.
     let mut inputs = ctx.params;
     let mut obligations = ctx.checks.into_inner();
-    let mut exit = ctx.exit.into_inner();
-    ensure!(exit.is_some() == ctx.plan.is_some(), "loop was not visited");
+    ensure!(
+        ctx.plan.is_none() || ctx.head.borrow().is_some(),
+        "loop was not visited"
+    );
+    let exits = ctx.exits.into_inner().into_iter();
+    let any = |a, b| Expr::branch(b, Expr::lit(1, 1), a);
+    let mut exit = (ctx.plan.is_some()).then(|| exits.reduce(any).unwrap_or(Expr::lit(1, 0)));
     let mut updates = vec![];
     let fields = ctx.projections.into_inner();
     if !fields.is_empty() {
@@ -679,6 +848,7 @@ fn translate(f: Entity, plan: Option<induction::Plan>, allow_void: bool) -> Resu
         inputs,
         obligations,
         domain,
+        changed: changed(f),
         formals: f
             .get_arguments()
             .unwrap_or_default()

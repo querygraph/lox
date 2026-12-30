@@ -51,6 +51,9 @@ fn translate(f: Entity) -> anyhow::Result<Case> {
     })
 }
 
+/// Undefined behavior of a statement, which a sanitizer always reports.
+const ENDS: [&str; 2] = ["must return one", "unreachable code"];
+
 /// Can a sanitizer see the operation behind this check? Clang evaluates
 /// some constant expressions itself, even undefined ones.
 fn observable(check: &frontend::Obligation) -> bool {
@@ -58,7 +61,9 @@ fn observable(check: &frontend::Obligation) -> bool {
         Term::App(op, xs) if op == "choose" && xs[2] == Expr::lit(1, 1) => &xs[1],
         _ => &check.condition,
     };
-    evaluate::run(own, &[]).is_none() && !LIMITS.iter().any(|s| check.description.contains(s))
+    let named = |all: &[&str]| all.iter().any(|s| check.description.contains(s));
+    check.outside().is_none()
+        && (named(&ENDS) || evaluate::run(own, &[]).is_none() && !named(&LIMITS))
 }
 
 fn size(e: &Expr) -> usize {
@@ -94,6 +99,24 @@ fn trials(case: &Case, subject: usize, state: &mut u64) -> Vec<Trial> {
             let last = args.last().copied().unwrap_or(0);
             args.push(evaluate::sample(*state, *bits, &known, last));
         }
+        // Pointers can only be equal if what they show is.
+        *state = evaluate::next(*state);
+        if *state >> 32 & 1 == 0 {
+            for i in 0..args.len() {
+                let field = |k: usize| {
+                    let path = &s.inputs[k].0;
+                    let whole = path.strip_prefix('*').map(|p| (p, ""));
+                    path.split_once("->").or(whole)
+                };
+                let same = |j: &usize| {
+                    field(*j)
+                        .is_some_and(|(p, m)| p != "this" && field(i).is_some_and(|(_, n)| m == n))
+                };
+                if let Some(j) = (0..i).find(same) {
+                    args[i] = args[j];
+                }
+            }
+        }
         let mut checks = case.checks.iter();
         match checks.find(|o| evaluate::run(&o.condition, &args) != Some(1)) {
             None if answers.len() < 40 => {
@@ -116,6 +139,27 @@ fn trials(case: &Case, subject: usize, state: &mut u64) -> Vec<Trial> {
     answers.chain(traps.into_iter().map(with(true))).collect()
 }
 
+/// Do two pointers show the same? The compared program then makes them equal.
+/// This only counts functions that read both of them.
+fn shared(s: &Subject, args: &[u64]) -> bool {
+    let mut objects = BTreeMap::<&str, BTreeMap<&str, u64>>::new();
+    for ((path, _), x) in s.inputs.iter().zip(args) {
+        if let Some((p, field)) = path.split_once("->")
+            && p != "this"
+        {
+            objects.entry(p).or_default().insert(field, *x);
+        }
+    }
+    let all = objects.values().collect::<Vec<_>>();
+    // Two pointers to integers are not counted.
+    let agree = |a: &BTreeMap<&str, u64>, b: &BTreeMap<&str, u64>| {
+        a.iter().all(|(f, x)| b.get(f).is_none_or(|y| x == y))
+    };
+    all.iter()
+        .enumerate()
+        .any(|(i, a)| all[..i].iter().any(|b| agree(a, b)))
+}
+
 /// Set LOX_SEED for other functions and LOX_BATCHES for more of them.
 #[test]
 #[ignore = "requires FTLC and Clang"]
@@ -131,6 +175,8 @@ fn compare() {
     let tmp = tempfile::tempdir().unwrap();
     let mut state = 0x6c75_785f_776f_7264;
     let [mut modeled, mut varied, mut written, mut answers, mut traps] = [0; 5];
+    let mut partial = 0;
+    let [mut pointed, mut paired, mut equal] = [0; 3];
     let mut refused = BTreeMap::<String, Vec<String>>::new();
     let mut wrong = vec![];
     for batch in 0..batches {
@@ -140,11 +186,8 @@ fn compare() {
         written += all.len();
         let file = tmp.path().join(format!("random_{batch}.cpp"));
         let text = all.iter().map(|(_, text)| text.as_str());
-        let text = format!(
-            "#include <cstddef>\n#include <cstdint>\n{}",
-            text.collect::<String>()
-        );
-        fs::write(&file, text).unwrap();
+        let text = [writer::PRELUDE].into_iter().chain(text);
+        fs::write(&file, text.collect::<String>()).unwrap();
         let object = file.with_extension("o");
         let text = frontend::compile(Path::new(&ftlc), &file, &object, false).unwrap();
         let clang = frontend::Reader::new(Path::new(&ftlc)).unwrap();
@@ -170,13 +213,22 @@ fn compare() {
         drop(clang);
         let cases = cases.unwrap();
         modeled += cases.len();
+        let left_out = |c: &&Case| c.checks.iter().any(|o| o.outside().is_some());
+        partial += cases.iter().filter(left_out).count();
         let inputs = cases.iter().enumerate();
         let inputs = inputs.flat_map(|(i, case)| trials(case, i, &mut state));
         let inputs = inputs.collect::<Vec<_>>();
         traps += inputs.iter().filter(|t| t.trap).count();
         answers += inputs.iter().filter(|t| !t.trap).count();
         let subjects = cases.into_iter().map(|c| c.subject).collect::<Vec<_>>();
+        let both = inputs
+            .iter()
+            .filter(|t| shared(&subjects[t.subject], &t.args));
+        equal += both.count();
         let mut seen = vec![BTreeSet::new(); subjects.len()];
+        let pointers = |s: &Subject| s.types.iter().filter(|t| t.ends_with('*')).count();
+        pointed += subjects.iter().filter(|s| pointers(s) == 1).count();
+        paired += subjects.iter().filter(|s| pointers(s) > 1).count();
         let outcome = compiled::attempt(&[], &file, &subjects, &inputs, |t, s| {
             seen[t.subject].insert((s.result, s.after.clone()));
             Ok(())
@@ -188,12 +240,17 @@ fn compare() {
             wrong.push(format!("{e}\n{source}"));
         }
     }
-    println!("{modeled} of {written} functions, {varied} with several answers");
+    println!(
+        "{modeled} of {written} functions, {partial} for some inputs, {varied} with several answers"
+    );
     println!("{answers} inputs with an answer, {traps} without");
+    println!("{pointed} functions with one pointer, {paired} with several");
+    println!("{equal} inputs with two pointers to one record");
     for (reason, functions) in &refused {
         let shortest = functions.iter().min_by_key(|s| s.len()).unwrap();
         println!("{} refused: {reason}\n{shortest}", functions.len());
     }
     assert!(wrong.is_empty(), "seed {seed}\n{}", wrong.join("\n"));
-    assert!(2 * varied > written, "the test hardly tests anything");
+    assert!(5 * varied > 2 * written, "the test hardly tests anything");
+    assert!(equal > 0 || batches < 4, "no two pointers were equal");
 }

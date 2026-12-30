@@ -296,7 +296,8 @@ impl Claim {
             return Ok(());
         }
         let rule = &self.spec["subject"];
-        if self.rule == Rule::Returns {
+        // Lox proves `ensures result == E` as an equality with E.
+        if self.rule == Rule::Returns || rule.widths.len() == args.len() {
             return s.expect(args, "the result", seen.result, rule.run(args));
         }
         let mut all = args.to_vec();

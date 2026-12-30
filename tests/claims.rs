@@ -22,7 +22,7 @@ fn ask(dir: &Path, request: &Value, folder: &str, ok: bool) -> Value {
     );
     if !ok {
         assert!(!dir.join(folder).exists());
-        return Value::Null;
+        return json!(String::from_utf8_lossy(&out.stderr));
     }
     let info: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(info["format"], "engine-run-1");
@@ -98,6 +98,30 @@ fn relocatable_model_binds_the_exact_source() {
     let mut other = request();
     other["target"] = json!("other");
     ask(src, &other, "wrong", false);
+}
+
+/// Whoever asks for a model applies it to every input. So there is none if
+/// some inputs reach code that Lox cannot read, or undefined behavior.
+#[test]
+#[ignore = "requires FTLC"]
+fn a_model_for_some_inputs_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::create_dir(dir.join("bridge")).unwrap();
+    let hidden = "unsigned hidden(unsigned x) { volatile unsigned y = x; return y; }\n";
+    for (guard, reason) in [
+        ("if (b > 7u) return hidden(b);", "volatile local"),
+        ("if (b > 7u) __builtin_unreachable();", "unreachable code"),
+        ("a /= b;", "divisor"),
+    ] {
+        let body = BODY.replace("{ return", &format!("{{ {guard} return"));
+        assert_ne!(body, BODY);
+        fs::write(dir.join("bridge/under.cpp"), format!("{hidden}{body}")).unwrap();
+        let error = ask(dir, &request(), "refused", false);
+        let error = error.as_str().unwrap();
+        assert!(error.contains("requires a safety proof"), "{error}");
+        assert!(error.contains(reason), "{error}");
+    }
 }
 
 #[test]

@@ -16,6 +16,8 @@ use std::{
 enum Model {
     Word,
     Conditional,
+    /// Other inputs reach code outside of the fragment.
+    SomeInputs,
     Safety,
     State,
     Unsupported,
@@ -26,6 +28,9 @@ pub struct Analysis {
     model: Model,
     pub word_error: Option<String>,
     obligations: BTreeSet<String>,
+    /// Why the model leaves some inputs out.
+    #[serde(skip)]
+    outside: BTreeSet<String>,
     assumptions: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     writes: Vec<String>,
@@ -39,6 +44,7 @@ impl Analysis {
                     model: Model::Unsupported,
                     word_error: Some(format!("{e:#}")),
                     obligations: BTreeSet::new(),
+                    outside: BTreeSet::new(),
                     assumptions: vec![],
                     writes: vec![],
                 };
@@ -50,7 +56,11 @@ impl Analysis {
             .iter()
             .map(|(i, _)| t.inputs[*i].path.clone())
             .collect::<Vec<_>>();
-        let model = if !writes.is_empty() {
+        let outside = t.obligations.iter().filter_map(|o| o.outside());
+        let outside = outside.map(str::to_owned).collect::<BTreeSet<_>>();
+        let model = if !outside.is_empty() {
+            Model::SomeInputs
+        } else if !writes.is_empty() {
             Model::State
         } else if t.output_void {
             Model::Safety
@@ -76,6 +86,7 @@ impl Analysis {
             model,
             word_error,
             obligations,
+            outside,
             assumptions,
             writes,
         }
@@ -236,14 +247,15 @@ pub fn run(opt: &Options) -> Result<()> {
         (Model::Conditional, 0),
         (Model::Safety, 0),
         (Model::State, 0),
+        (Model::SomeInputs, 0),
         (Model::Unsupported, 0),
     ]);
     let mut reasons = BTreeMap::new();
     for row in &rows {
         *counts.entry(row.analysis.model).or_default() += 1usize;
-        if row.analysis.model == Model::Unsupported
-            && let Some(why) = &row.analysis.word_error
-        {
+        let whole = row.analysis.word_error.as_ref();
+        let whole = whole.filter(|_| row.analysis.model == Model::Unsupported);
+        for why in row.analysis.outside.iter().chain(whole) {
             *reasons.entry(why).or_insert(0usize) += 1;
         }
     }
@@ -270,11 +282,12 @@ pub fn run(opt: &Options) -> Result<()> {
             units.len()
         );
         println!(
-            "{} word models, {} conditional, {} safety only, {} state transitions, {} unsupported",
+            "{} word models, {} conditional, {} safety only, {} state transitions, {} for some inputs, {} unsupported",
             counts[&Model::Word],
             counts[&Model::Conditional],
             counts[&Model::Safety],
             counts[&Model::State],
+            counts[&Model::SomeInputs],
             counts[&Model::Unsupported]
         );
         if !source.is_dir() || !opt.only.is_empty() {

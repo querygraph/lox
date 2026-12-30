@@ -123,10 +123,21 @@ fn closed_integer_evaluations() {
             0x7fff_ffff_ffff_ffff,
         ),
     ];
-    for (i, (op, n, x, y, sign, expected)) in inputs.into_iter().enumerate() {
-        let body = integer::apply(op, n, Expr::lit(n, x), Expr::lit(n, y), sign)
-            .unwrap()
-            .value;
+    let applied = inputs.map(|(op, n, x, y, sign, expected)| {
+        let term = integer::apply(op, n, Expr::lit(n, x), Expr::lit(n, y), sign);
+        (term.unwrap().value, expected)
+    });
+    let counted = [
+        (integer::zeros(Expr::lit(32, 40), false).value, 3),
+        (integer::zeros(Expr::lit(64, 40), true).value, 58),
+        (integer::ones(&Expr::lit(64, u64::MAX - 8)), 63),
+        (
+            integer::swap(&Expr::lit(32, 0x0102_0304)).unwrap(),
+            0x0403_0201,
+        ),
+    ];
+    for (i, (body, expected)) in applied.into_iter().chain(counted).enumerate() {
+        let n = body.bits;
         let mut f = Function {
             name: format!("case{i}"),
             inputs: vec![1],

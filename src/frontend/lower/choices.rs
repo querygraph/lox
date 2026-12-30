@@ -181,6 +181,11 @@ fn classes<'a>(scope: Entity<'a>, found: &mut Vec<Entity<'a>>) {
     }
 }
 
+/// Is there no way to write this type?
+fn unnamed(ty: &str) -> bool {
+    ty.contains("(anonymous") || ty.contains("(unnamed")
+}
+
 /// Expressions that use the methods defined inside a class.
 fn addresses(class: Entity, path: &str) -> Vec<String> {
     let all = class.get_children();
@@ -200,20 +205,29 @@ fn addresses(class: Entity, path: &str) -> Vec<String> {
         if !kind || !body || immediate {
             continue;
         }
+        if m.is_static_method() {
+            // Its address alone is no use for FTLC.
+            let types = m.get_arguments().unwrap_or_default().into_iter();
+            let types = types.filter_map(|p| p.get_type());
+            let types = types.map(|t| t.get_canonical_type().get_display_name());
+            let types = types.collect::<Vec<_>>();
+            if !types.iter().any(|t| unnamed(t)) {
+                let values = types.iter().map(|t| format!("::lox_value<{t}>()"));
+                let values = values.collect::<Vec<_>>().join(", ");
+                uses.push(format!("(void){path}::{name}({values});"));
+            }
+            continue;
+        }
         let same = all.iter().filter(|o| o.get_name().as_ref() == Some(&name));
         if same.count() == 1 {
             uses.push(format!("(void)&{path}::{name};"));
             continue;
         }
         let ty = ty.get_canonical_type().get_display_name();
-        if ty.contains("(anonymous") || ty.contains("(unnamed") {
+        if unnamed(&ty) {
             continue;
         }
-        let pointer = if m.is_static_method() {
-            format!("::lox_static<{ty}>")
-        } else {
-            format!("::lox_member<{path}, {ty}>")
-        };
+        let pointer = format!("::lox_member<{path}, {ty}>");
         uses.push(format!("(void)static_cast<{pointer}>(&{path}::{name});"));
     }
     uses
@@ -226,7 +240,7 @@ fn uses(root: Entity, text: &str, slots: &mut BTreeMap<usize, String>) -> Option
     let mut found = vec![];
     classes(root, &mut found);
     let mut end = String::from(
-        "\ntemplate <class C, class F> using lox_member = F C::*;\ntemplate <class F> using lox_static = F *;\n",
+        "\ntemplate <class C, class F> using lox_member = F C::*;\ntemplate <class T> T lox_value();\n",
     );
     for class in found {
         let (mut path, mut around, mut spaces) = (vec![], vec![], vec![]);

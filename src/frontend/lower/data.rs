@@ -1,24 +1,27 @@
 //! Entry objects are initialized and live for the call. Records and
-//! fixed-size arrays are projections, with stable identities. No reads
-//! through raw pointers or implicit disjointness assumptions.
+//! fixed-size arrays are projections, with stable identities. A pointer to
+//! const denotes such a record too. Two of them can denote the same one, since
+//! nothing here writes to entry objects.
 use super::*;
 use lox::{evaluate, ir::Term};
 
 pub(super) const CAP: usize = 64;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Record {
     Entry(String, state::Fields),
     Local(Vec<(String, Expr)>),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Data {
     Scalar(Expr),
     Raw(Address),
     Unique(Address),
     Reference(Address),
     Object(Record),
+    /// A pointer to an object. It is never null and only serves to read.
+    Pointer(Box<Data>),
     Array(Vec<Expr>),
     Sequence(sequence::Sequence),
 }
@@ -41,6 +44,101 @@ pub(super) fn canonical(t: Type<'_>) -> Result<Type<'_>> {
     Ok(t)
 }
 
+/// What a function can read through this pointer to const.
+fn target<'a>(t: Type<'a>) -> Result<Type<'a>> {
+    let t = t.get_pointee_type().context("unknown pointer")?;
+    let t = t.get_canonical_type();
+    ensure!(
+        t.get_kind() == TypeKind::Record || width(t).is_ok(),
+        "expected a pointer to a record or an integer, not to {}",
+        t.get_display_name()
+    );
+    ensure!(t.is_const_qualified(), "only pointers to const parameters");
+    if t.get_kind() != TypeKind::Record {
+        return Ok(t);
+    }
+    let d = t.get_declaration().context("incomplete record")?;
+    ensure!(
+        d.get_definition().is_some(),
+        "a pointer to an incomplete record"
+    );
+    stable(t)?;
+    simple(d)?;
+    Ok(t)
+}
+
+/// The base classes of this record.
+fn bases(d: Entity) -> Vec<Entity> {
+    // libclang does not show the parts of an implicit instance.
+    let parts = match d.get_children() {
+        parts if parts.is_empty() => d.get_template().map(|t| t.get_children()),
+        parts => Some(parts),
+    };
+    let parts = parts.unwrap_or_default().into_iter();
+    parts.filter(|p| p.get_kind() == K::BaseSpecifier).collect()
+}
+
+/// Can nothing but a write change an object of this type? A volatile or a
+/// mutable member can, also one that the function never reads. This looks
+/// into arrays, records, bases and unions.
+fn stable(t: Type) -> Result<()> {
+    let mut t = t.get_canonical_type();
+    // Clang moves the qualifiers of the elements to the array, so each level
+    // counts.
+    loop {
+        ensure!(!t.is_volatile_qualified(), "volatile access");
+        let Some(e) = t.get_element_type() else { break };
+        t = e.get_canonical_type();
+    }
+    if t.get_kind() != TypeKind::Record {
+        return Ok(());
+    }
+    for f in t.get_fields().context("incomplete record")? {
+        let name = f.get_name().unwrap_or_default();
+        ensure!(!f.is_mutable(), "an object with the mutable member {name}");
+        stable(f.get_type().context("field type")?)
+            .with_context(|| format!("an object with the member {name}"))?;
+    }
+    let d = t.get_declaration().and_then(|d| d.get_definition());
+    for b in bases(d.context("incomplete record")?) {
+        stable(b.get_type().context("base type")?)?;
+    }
+    Ok(())
+}
+
+/// Is this a class that a pointer can lead to? `stable` has checked its
+/// members. Library types, unions, bases and bit-fields are not
+/// covered.
+fn simple(d: Entity) -> Result<()> {
+    let name = d.get_name().unwrap_or_default();
+    ensure!(
+        d.is_in_main_file() && matches!(d.get_kind(), K::ClassDecl | K::StructDecl),
+        "a pointer to a record with a member of type {name}"
+    );
+    ensure!(
+        bases(d).is_empty(),
+        "a pointer to a record with a base class"
+    );
+    let fields = d.get_type().and_then(|t| t.get_fields());
+    for f in fields.context("incomplete record")? {
+        ensure!(!f.is_bit_field(), "a pointer to a record with a bit-field");
+        let mut t = f.get_type().context("field type")?.get_canonical_type();
+        while let Some(e) = t.get_element_type() {
+            t = e.get_canonical_type();
+        }
+        if t.get_kind() == TypeKind::Record {
+            simple(t.get_declaration().context("incomplete record")?)?;
+        } else {
+            ensure!(
+                matches!(t.get_kind(), TypeKind::Pointer | TypeKind::Enum) || width(t).is_ok(),
+                "a pointer to a record with a member of type {}",
+                t.get_display_name()
+            );
+        }
+    }
+    Ok(())
+}
+
 fn array_type(t: Type) -> Result<(usize, u8)> {
     let n = t.get_size().context("unknown array extent")?;
     ensure!(
@@ -59,6 +157,22 @@ pub(super) fn parameter(p: Entity, params: &mut Vec<Input>) -> Result<Data> {
     let t = canonical(original)?;
     let path = p.get_name().unwrap_or_default();
     match t.get_kind() {
+        TypeKind::Pointer => {
+            ensure!(!path.is_empty(), "a pointer needs a name");
+            let t = target(t)?;
+            if t.get_kind() != TypeKind::Record {
+                let bits = width(t)?;
+                let x = Expr::arg(bits, params.len());
+                params.push(Input {
+                    path: format!("*{path}"),
+                    bits,
+                    signed: signed(t),
+                });
+                return Ok(Data::Pointer(Box::new(Data::Scalar(x))));
+            }
+            let record = Record::Entry(format!("{path}->"), state::Fields::new());
+            Ok(Data::Pointer(Box::new(Data::Object(record))))
+        }
         TypeKind::Record => {
             ensure!(
                 !path.is_empty()
@@ -70,6 +184,9 @@ pub(super) fn parameter(p: Entity, params: &mut Vec<Input>) -> Result<Data> {
                 matches!(def.get_kind(), K::ClassDecl | K::StructDecl),
                 "expected class or struct"
             );
+            if original.get_kind() == TypeKind::LValueReference {
+                stable(t)?;
+            }
             Ok(Data::Object(Record::Entry(
                 format!("{path}."),
                 state::Fields::new(),
@@ -119,8 +236,21 @@ pub(super) fn peel(mut e: Entity<'_>) -> Result<Entity<'_>> {
     Ok(e)
 }
 
+/// The operand of this built-in unary operator.
+fn operand<'a>(e: Entity<'a>, operator: &str) -> Option<Entity<'a>> {
+    let [x] = e.get_children()[..] else {
+        return None;
+    };
+    (e.get_kind() == K::UnaryOperator && memory::token(e, operator)).then_some(x)
+}
+
 pub(super) fn lookup<'a, 'b>(node: Entity<'a>, args: &'b [(Entity<'a>, Data)]) -> Result<&'b Data> {
     let base = peel(node)?;
+    if let Some(p) = operand(base, "*")
+        && let Data::Pointer(object) = lookup(p, args)?
+    {
+        return Ok(object);
+    }
     ensure!(
         base.get_kind() == K::DeclRefExpr,
         "expected a named local object"
@@ -143,6 +273,7 @@ impl Data {
                 t.get_kind() == TypeKind::ConstantArray && array_type(t)? == (xs.len(), xs[0].bits)
             }
             Self::Object(_) => t.get_kind() == TypeKind::Record,
+            Self::Pointer(x) => t.get_kind() == TypeKind::Pointer && x.matches(target(t)?).is_ok(),
             Self::Sequence(seq) => seq.matches(t)?,
         };
         ensure!(ok, "argument type mismatch");
@@ -183,10 +314,14 @@ impl<'a> Lower<'a, '_> {
             bail!("unsupported object expression")
         };
         Self::check_owner(member, *base)?;
-        let Data::Object(record) = lookup(*base, args)? else {
-            bail!("expected an object")
-        };
-        Ok(record.clone())
+        match lookup(*base, args)? {
+            Data::Object(record) => Ok(record.clone()),
+            Data::Pointer(object) => match &**object {
+                Data::Object(record) => Ok(record.clone()),
+                _ => bail!("expected a pointer to an object"),
+            },
+            _ => bail!("expected an object"),
+        }
     }
 
     fn check_owner(member: Entity<'a>, base: Entity<'a>) -> Result<()> {
@@ -194,6 +329,10 @@ impl<'a> Lower<'a, '_> {
             .get_type()
             .context("object type")?
             .get_canonical_type();
+        let t = match t.get_pointee_type() {
+            Some(t) => t.get_canonical_type(),
+            None => t,
+        };
         ensure!(
             !t.is_volatile_qualified()
                 && t.get_kind() == TypeKind::Record
@@ -298,6 +437,34 @@ impl<'a> Lower<'a, '_> {
                 "conversion to a different record"
             );
             return Ok(lookup(e, args)?.clone());
+        }
+        if t.get_kind() == TypeKind::Pointer {
+            let target = |x: Entity<'a>| -> Result<(TypeKind, Option<Entity<'a>>)> {
+                let t = x.get_type().context("pointer type")?.get_canonical_type();
+                let t = t.get_pointee_type().context("expected a pointer")?;
+                let t = t.get_canonical_type();
+                let d = t.get_declaration().map(|d| d.get_canonical_entity());
+                Ok((t.get_kind(), d))
+            };
+            let source = peel(e)?;
+            ensure!(
+                target(source)? == target(formal)?,
+                "conversion to a different pointer type"
+            );
+            if let Some(x) = operand(source, "&") {
+                let object = lookup(x, args)?.clone();
+                ensure!(
+                    matches!(object, Data::Object(_) | Data::Scalar(_)),
+                    "expected the address of a record or an integer"
+                );
+                return Ok(Data::Pointer(Box::new(object)));
+            }
+            let pointer = lookup(source, args)?.clone();
+            ensure!(
+                matches!(pointer, Data::Pointer(_)),
+                "unsupported pointer argument"
+            );
+            return Ok(pointer);
         }
         Ok(Data::Scalar(self.expression(e, args)?))
     }

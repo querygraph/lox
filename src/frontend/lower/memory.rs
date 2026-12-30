@@ -67,7 +67,7 @@ impl<'a> Bindings<'a> {
     }
 }
 
-fn token(e: Entity, first: &str) -> bool {
+pub(super) fn token(e: Entity, first: &str) -> bool {
     e.get_range()
         .and_then(|r| r.tokenize().first().map(|t| t.get_spelling()))
         .as_deref()
@@ -259,6 +259,9 @@ impl<'a> Lower<'a, '_> {
                 .returns
                 .borrow_mut()
                 .record(&self.path, std::mem::take(&mut frame.fields));
+            if self.inputs.plan.is_some() {
+                self.inputs.exits.borrow_mut().push(self.path.clone());
+            }
         }
         self.leave(frame, 0);
         for (i, block) in frame.heap.iter().enumerate() {

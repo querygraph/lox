@@ -476,6 +476,7 @@ pub fn translate<'a>(root: Entity<'a>, f: Entity<'a>, peer: &str) -> Result<(Tra
             inputs,
             obligations,
             domain,
+            changed: vec![],
             formals: f
                 .get_arguments()
                 .unwrap_or_default()

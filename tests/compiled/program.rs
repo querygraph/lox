@@ -192,7 +192,9 @@ fn caller(s: &Subject, number: usize, found: &Found) -> String {
             s.id
         );
     }
-    code += &format!("static void lox_run_{number}(const lox_word* lox_w) {{\n");
+    code += &format!(
+        "static void lox_run_{number}(const lox_word* lox_w) {{\n    [[maybe_unused]] bool lox_shared = false;\n"
+    );
     let mut objects = vec![];
     let mut args = vec![];
     let below = |name: &str| {
@@ -207,6 +209,48 @@ fn caller(s: &Subject, number: usize, found: &Found) -> String {
     for (i, (ty, name)) in s.types.iter().zip(&found.params).enumerate() {
         let slots = below(name);
         let p = format!("lox_p{i}");
+        if ty.trim_end().ends_with('*') {
+            let target = |name: &str| {
+                let slots = s.inputs.iter().enumerate();
+                let slots = slots.filter_map(|(i, (path, _))| {
+                    let field = path.strip_prefix(name).and_then(|r| r.strip_prefix("->"));
+                    let whole = path.strip_prefix('*').is_some_and(|p| p == name);
+                    let place = field.map(|f| format!(".{f}"));
+                    Some((i, place.or(whole.then(String::new))?))
+                });
+                slots.collect::<Vec<_>>()
+            };
+            let slots = target(name);
+            code += &format!(
+                "    using lox_t{i} = std::remove_cv_t<std::remove_pointer_t<{ty}>>;\n    lox_slot<lox_t{i}> {p};\n"
+            );
+            for (k, place) in &slots {
+                code += &format!("    lox_put({p}.value{place}, lox_w[{k}]);\n");
+            }
+            code += &format!("    const lox_t{i} *{p}_at = &{p}.value;\n");
+            // Without a difference to see, let both point to one object.
+            for (j, (other, name)) in s.types.iter().zip(&found.params).enumerate().take(i) {
+                if other != ty {
+                    continue;
+                }
+                let before = target(name);
+                let mut same = vec!["true".to_owned()];
+                let mut more = String::new();
+                for (k, rest) in &slots {
+                    match before.iter().find(|(_, r)| r == rest) {
+                        Some((m, _)) => same.push(format!("lox_w[{k}] == lox_w[{m}]")),
+                        None => more += &format!(" lox_put(lox_p{j}.value{rest}, lox_w[{k}]);"),
+                    }
+                }
+                code += &format!(
+                    "    if (!lox_shared && {}) {{{more} {p}_at = lox_p{j}_at; lox_shared = true; }}\n",
+                    same.join(" && ")
+                );
+            }
+            args.push(format!("{p}_at"));
+            objects.push(p);
+            continue;
+        }
         code += &format!("    using lox_t{i} = std::remove_cvref_t<{ty}>;\n");
         let element = format!("typename lox_t{i}::value_type");
         if let Some((size, _)) = slots.iter().find(|(_, rest)| rest == ".size()") {

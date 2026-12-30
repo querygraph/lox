@@ -174,7 +174,9 @@ file inventory.
   covers a refused proof, a refutation, an open rule or a failed review.
   An exactly reproduced refutation keeps its original exit code 1 and has
   a `verified` field. Exit 2 covers unsupported code, incomplete results,
-  missing tools, timeouts and stale evidence.
+  missing tools, timeouts, stale evidence and a crash of libclang, whose
+  parser follows nested code without a limit. The report is written last,
+  and only to a new directory, so an older one never answers for it.
 
 The C++ reader accepts free functions, static methods and nonvirtual
 instance methods. A method can read scalar fields of a live, initialized
@@ -343,11 +345,11 @@ an open proof with a state witness. This mode requires scalar declarations
 before the loop, a single back edge and a final return expression.
 
 Scalar values are Booleans and signed or unsigned 8-, 16-, 32- and 64-bit
-integers. Enumerators are constants, except negative ones. Variables of an
-enumeration type are unsupported. Lox reads the promotions and conversions
-from Clang. The word library models narrowing, sign extension, comparisons,
-bitwise operations, variable shifts, addition, subtraction, multiplication,
-quotient and remainder.
+integers, and [enumerations](tests/cpp/enumerations.cpp) with a fixed
+underlying type. A contract sees the integer behind an enumerator. Lox
+reads the promotions and conversions from Clang. The word library models
+narrowing, sign extension, comparisons, bitwise operations, variable
+shifts, addition, subtraction, multiplication, quotient and remainder.
 For C++23 the count of a [shift](https://eel.is/c++draft/expr.shift) must be
 in range. A signed right shift rounds down. Signed arithmetic must fit and
 [division and remainder](https://eel.is/c++draft/expr.mul) require a nonzero
@@ -370,6 +372,44 @@ simplification inside the guarded theorem. Counterexamples retain the
 required input bits.
 A successful sample run never closes a claim.
 
+### Switches and compiler functions
+
+A [switch](tests/cpp/switches.cpp) enters at a label and runs on through
+later ones until a `break`. Its labels must be direct parts of the body.
+Ranges of cases and declarations in the header are unsupported. If control
+runs off the end of a function with a result, or reaches
+`__builtin_unreachable()` or `std::unreachable()`, the behavior is
+undefined. Lox asks for a proof that this cannot happen.
+
+Of the [compiler functions](tests/cpp/builtins.cpp) Lox knows
+`__builtin_expect`, `__builtin_popcount`, `__builtin_ctz` and
+`__builtin_clz` with their `l` and `ll` forms, `__builtin_bswap32` and
+`__builtin_bswap64`. Counting the zeros of a zero is undefined.
+
+### Functions modeled for some inputs
+
+Some inputs may lead to code that Lox cannot read, such as a volatile
+variable or an external call. Lox then models the function for the other
+inputs and asks for a proof that control does not reach that code.
+
+```cpp
+unsigned observed(unsigned x) { volatile unsigned y = x; return y; }
+
+//@ requires x < 8u
+//@ returns 2u * x
+unsigned doubled(unsigned x) {
+    if (x >= 8u) return observed(x);
+    return x * 2u;
+}
+```
+
+Without the precondition the claim stays open. The report names the reason
+and gives such an input under `bound_example`. It is no counterexample,
+since the model does not say what the function does with it. `model`,
+`build` and `claims` refuse such a function, because whoever takes a model
+applies it to every input. Code that every
+input reaches still stops the translation.
+
 ### Names in contracts
 
 A contract can name parameters, and fields as `field` or `this->field`. Lox
@@ -385,6 +425,11 @@ took `u32` for 32 bits. `17b8c8d` also read `this->s.a` as the field `a` of a
 parameter `s`. Repeat any `lox assess` result with inline contracts that they
 gave. `lox model` and `lox claims` do not read contracts.
 
+A parameter's name always means its value before the call. If the body can
+change a parameter `x`, an `ensures` clause must say `old(x)`, since `x` alone
+could be read as the value after it. Taking a reference or the address of `x`
+counts as a possible change.
+
 ### Concrete templates and standard sequences
 
 Select an instantiated function or method by its concrete name, for example
@@ -392,6 +437,11 @@ Select an instantiated function or method by its concrete name, for example
 The definition must be instantiated by a visible call. A caller's
 `instances` lists the specializations that were inlined. Each claim covers
 only the specified arguments of the template.
+
+`sizeof` works for integer types and arrays of them, whose sizes both compilers
+confirm before each run. With it, `if constexpr` can select a branch by the size
+of a type, as in the [type cases](tests/cpp/types.cpp). The size of any other
+type stops the translation, since FTLC can lay it out differently.
 
 The [container cases](tests/cpp/containers.cpp) use the SDK's own headers.
 Lox recognizes canonical system declarations, then uses library summaries.
@@ -427,8 +477,22 @@ For `p.reset(p.release())` the release has already emptied `p` by the
 time reset checks the previous owner. Local addresses carry a generation so
 an intervening scope cannot revive a reference. Heap identities survive
 pointer copies and scope changes. The caller must supply valid objects
-for reference parameters. Arbitrary pointer parameters, pointer arithmetic,
-custom deleters and exceptions are outside this model.
+for reference parameters. Pointer arithmetic, custom deleters and exceptions
+are outside this model.
+
+A parameter `const T *p` can denote one integer or one record of the program, as in the
+[pointer cases](tests/cpp/pointers.cpp). The function can read `*p` or `p->field`,
+call const methods of `*p` and pass `p` or `*p` on to a function that only
+reads. Contracts name them in the same way. The report's `domain` then
+says that `p` denotes a live, initialized object with stable contents. So `p`
+is not null and is aligned, each field that is read holds a valid value, and
+nothing changes the object during the call, not even another thread. The
+caller must ensure this, Lox does not prove it. Two parameters can point to the
+same object. Lox refuses a function that writes to anything but its own
+variables, tests, compares, stores or returns the pointer, or takes the
+address of a field. It also refuses records with a base class, a union, a
+bit-field, or a mutable, volatile or library member. All other pointer
+parameters are unsupported.
 
 The frontend emits [lifetime](https://eel.is/c++draft/basic.life) and
 [delete](https://eel.is/c++draft/expr.delete) checks. It models the
@@ -491,6 +555,7 @@ Run `lox coverage ../pluplu` for the active FTLC translation units or
 | `conditional` | A translation requiring additional conditions, such as bounds, induction or ordering |
 | `safety` | A supported `void` body suitable for a safety claim |
 | `state` | A receiver update with the written fields listed under `writes` |
+| `some_inputs` | A translation for the inputs that do not reach code Lox cannot read |
 | `unsupported` | A reason the translation stopped |
 
 The project inventory groups repeated header definitions by source location,
@@ -542,7 +607,21 @@ client theorems about PluPlu and its 43 selected definitions. A
 of 250. About half of the functions call overloads, templates and
 specializations whose answers depend on the exact type of an argument.
 Agreement on some inputs is evidence for a translation. It proves nothing about
-the other inputs.
+the other inputs. Up to version 0.1.0 the comparison did not know that Lox proves
+`ensures result == E` as an equality, and stopped at such a rule.
+
+### Break Lox on purpose
+
+[A list of mistakes](tests/mistakes.rs) removes or changes one check of Lox at
+a time in a copy, and some test has to fail. Two entries are marked as covered,
+since another check refuses the same programs. The whole list takes hours:
+
+```sh
+LOX_MISTAKES=all cargo test --locked --test mistakes -- --ignored --nocapture
+```
+
+Give names from the list, separated by semicolons, to run a part of it. The
+list covers the reader and the contracts, not the kernels.
 
 ## Rust and Rattle
 
@@ -582,12 +661,22 @@ unsaved buffer. The editor writes that snapshot and its local headers to a
 private directory before calling `lox assess FILE --only NAME --out DIR --json`.
 Keep the `lox-functions-1`, `lox-assessment-1` and nested `verdicts-1`
 formats in sync with the [adapter](editors/vscode/runner.ts).
+An assessment names the Lox that made it: `"lox": {"version": ..., "commit": ...}`.
+The commit is `null` if the sources of the program differ from it or Git is
+missing. `lox verify` refuses the assessment of another version or commit. If
+one of the two commits is `null`, it repeats the proofs and says "commit
+unknown" (`"commit_known": false`), since such builds can differ.
+Since version 0.1.1 an unnamed parameter is called "parameter 1", by its
+position, wherever a report names it. Before, `parameters` and `types` held an
+empty name. The digest of such a contract is therefore a new one. A decision
+about the old digest does not cover it, so review the contract again.
 
 Run `make lox-interop ROX=/path/to/rox` with the CLI bundled in the combined
-Rox extension. It must read the full `lox-assessment-1` report as well as
-its portable verdicts. The tests cover a return value, a receiver update
-and a safety-only rule. For each format Rox must report the lost
-function and rule, then no losses after repair.
+Rox extension. The tests cover a return value, a receiver update and a
+safety-only rule. From the full `lox-assessment-1` report Rox must report the
+lost function and rule, then no losses after repair. It must withhold the same
+proofs as "to be repeated" if the report does not name its Lox, and in the
+portable verdicts, which cannot name it.
 
 The [volume example](editors/vscode/example/volume.cpp) checks the full
 cycle. Prove `limit`, change `return 100u;` to `return 99u;`, and verify

@@ -2,7 +2,7 @@
 //! The kernel tests for the generated AnTT live in src/tests.rs.
 use lox::{
     evaluate::run,
-    integer::{apply, cast},
+    integer::{apply, cast, ones, swap, zeros},
     ir::{Expr, mask},
 };
 
@@ -108,6 +108,37 @@ fn signed_and_unsigned_endpoints_and_shift_counts() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn counts_and_byte_order_match_the_machine() {
+    for n in [32u8, 64] {
+        let x = Expr::arg(n, 0);
+        let [low, high] = [false, true].map(|leading| zeros(x.clone(), leading));
+        let (ones, swap) = (ones(&x), swap(&x).unwrap());
+        // Every run of ones, its complement, and other words.
+        let runs = (0..n).flat_map(|i| (1..=n - i).map(move |k| mask(k) << i));
+        let mut rand = 17u64;
+        let words = (0..2000).map(|_| {
+            rand = rand.wrapping_mul(6364136223846793005).wrapping_add(1);
+            rand >> (rand % 64)
+        });
+        for v in runs.flat_map(|r| [r, !r]).chain(words).chain([0]) {
+            let v = v & mask(n);
+            let [some, other] = [&low, &high].map(|c| run(c.condition.as_ref().unwrap(), &[v]));
+            assert_eq!((some, other), (Some(u64::from(v != 0)), some));
+            let shift = 64 - u32::from(n);
+            if v != 0 {
+                assert_eq!(run(&low.value, &[v]), Some(v.trailing_zeros().into()));
+                assert_eq!(
+                    run(&high.value, &[v]),
+                    Some((v << shift).leading_zeros().into())
+                );
+            }
+            assert_eq!(run(&ones, &[v]), Some(v.count_ones().into()));
+            assert_eq!(run(&swap, &[v]), Some(v.swap_bytes() >> shift));
         }
     }
 }

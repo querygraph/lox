@@ -38,3 +38,15 @@ unsigned specialized(unsigned x) { return Rank<uint64_t>::value; }
 unsigned deduced(uint64_t x) { return nested(x); }
 //@ returns 2u
 unsigned long_long(unsigned long long x) { return nested(x); }
+
+template <class T> static unsigned kind(T x) {
+    if constexpr (sizeof(T) == 8) return 8u;
+    else if constexpr (sizeof(T) == 1) return 1u;
+    else return sizeof x + 100u;
+}
+//@ returns 9u
+unsigned by_size(uint64_t x) { return kind(x) + kind(static_cast<uint8_t>(x)); }
+//@ returns x + 104u
+unsigned other_size(unsigned x) { return x + kind(x); }
+//@ returns 14u
+unsigned array_size(unsigned x) { const unsigned short a[3] = {1, 2, 3}; return sizeof(a) + sizeof(int64_t); }

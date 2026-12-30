@@ -29,8 +29,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
+    os::unix::process::parent_id,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    thread,
+    time::Duration,
 };
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
@@ -604,33 +607,64 @@ impl std::error::Error for Reported {}
 /// Run on a stack with room for the nesting the frontend allows, even
 /// without optimization.
 fn roomy<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> T {
-    let worker = std::thread::Builder::new().stack_size(64 << 20).spawn(job);
+    let worker = thread::Builder::new().stack_size(64 << 20).spawn(job);
     let result = worker.expect("a thread for the checker").join();
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
-fn main() -> ExitCode {
-    roomy(start)
+/// Tells the process that does the work the id of the one that waits for it.
+const WAITING: &str = "LOX_PARENT";
+
+/// Do the work in a child process. libclang recurses without a limit, and
+/// its crash would end this process without a word. Here it becomes an error
+/// like any other.
+fn apart() -> Result<ExitCode> {
+    let status = Command::new(env::current_exe()?)
+        .args(env::args_os().skip(1))
+        .env(WAITING, std::process::id().to_string())
+        .status()
+        .context("cannot start the checker")?;
+    match status.code() {
+        Some(code @ 0..=2) => Ok(ExitCode::from(code as u8)),
+        _ => bail!(
+            "the checker stopped early ({status}), perhaps because the source is nested too deeply for libclang"
+        ),
+    }
 }
 
-fn start() -> ExitCode {
+fn main() -> ExitCode {
     let mut opt = Options::parse();
-    if let Err(e) = run(&mut opt) {
-        if let Some(r) = e.downcast_ref::<Reported>() {
-            return ExitCode::from(r.0);
-        }
-        let refused = e.is::<proof::Refused>();
-        if opt.json {
-            println!(
-                "{}",
-                json!({"status":if refused{"refused"}else{"inconclusive"},"error":format!("{e:#}")})
-            );
-        } else {
-            eprintln!("lox: {e:#}");
-        }
-        return ExitCode::from(if refused { 1 } else { 2 });
+    let json = opt.json;
+    let parent = parent_id();
+    let result = if env::var(WAITING).is_ok_and(|id| id == parent.to_string()) {
+        // Without the parent, nobody needs the answer.
+        thread::spawn(move || {
+            while parent_id() == parent {
+                thread::sleep(Duration::from_millis(200));
+            }
+            std::process::exit(2)
+        });
+        roomy(move || run(&mut opt)).map(|()| ExitCode::SUCCESS)
+    } else {
+        apart()
+    };
+    let e = match result {
+        Ok(code) => return code,
+        Err(e) => e,
+    };
+    if let Some(r) = e.downcast_ref::<Reported>() {
+        return ExitCode::from(r.0);
     }
-    ExitCode::SUCCESS
+    let refused = e.is::<proof::Refused>();
+    if json {
+        println!(
+            "{}",
+            json!({"status":if refused{"refused"}else{"inconclusive"},"error":format!("{e:#}")})
+        );
+    } else {
+        eprintln!("lox: {e:#}");
+    }
+    ExitCode::from(if refused { 1 } else { 2 })
 }
 
 #[cfg(test)]

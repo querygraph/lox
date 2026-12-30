@@ -195,3 +195,49 @@ pub fn apply(name: &str, n: u8, x: Expr, y: Expr, signed: bool) -> Result<Checke
     }
     Ok(total(value))
 }
+
+/// Is bit `i` set?
+fn bit(x: &Expr, i: u8) -> Expr {
+    let n = x.bits;
+    let set = op(n, "and", x.clone(), Expr::lit(n, 1u64 << i));
+    Expr::app(1, &format!("nz{n}"), vec![set])
+}
+
+/// Count the zeros before the first one, from the high or from the low end.
+/// The count of a zero is undefined.
+pub fn zeros(x: Expr, leading: bool) -> Checked {
+    let n = x.bits;
+    let mut count = Expr::lit(32, u64::from(n - 1));
+    for k in (0..n - 1).rev() {
+        let i = if leading { n - 1 - k } else { k };
+        count = Expr::branch(bit(&x, i), Expr::lit(32, u64::from(k)), count);
+    }
+    let some = Expr::app(1, &format!("nz{n}"), vec![x]);
+    checked(count, some, "counting zeros needs a nonzero argument")
+}
+
+/// Count the ones.
+pub fn ones(x: &Expr) -> Expr {
+    let one = |i| Expr::branch(bit(x, i), Expr::lit(32, 1), Expr::lit(32, 0));
+    let mut count = one(0);
+    for i in 1..x.bits {
+        count = op(32, "add", count, one(i));
+    }
+    count
+}
+
+/// Reverse the order of the bytes.
+pub fn swap(x: &Expr) -> Result<Expr, String> {
+    let n = x.bits;
+    if !matches!(n, 32 | 64) {
+        return Err("expected a word of four or eight bytes".into());
+    }
+    let shift = |name: &str, x: Expr, k: u8| ops::binary(name, n, x, Expr::lit(32, u64::from(k)));
+    let mut result = shift("<<", x.clone(), n - 8)?;
+    for i in 1..n / 8 {
+        let byte = shift(">>", x.clone(), 8 * i)?;
+        let byte = ops::binary("&", n, byte, Expr::lit(n, 0xff))?;
+        result = ops::binary("|", n, result, shift("<<", byte, n - 8 - 8 * i)?)?;
+    }
+    Ok(result)
+}
