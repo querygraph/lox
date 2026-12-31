@@ -11,6 +11,7 @@ typedef unsigned long uint64_t;
 #define UINT64_MAX 18446744073709551615UL
 // The result has the type of FTLC's uint64_t.
 #define __builtin_bswap64(x) static_cast<unsigned long>(__builtin_bswap64(x))
-// Apple declares the last parameter as char *. A call has no model, but Clang
-// has to read the unit around it.
+// Apple declares the last parameter of mincore as char * and has no
+// posix_fadvise. A call has no model, but Clang has to read the unit around it.
 int mincore(void *, unsigned long, unsigned char *) __asm("_mincore");
+int posix_fadvise(int, long, long, int);

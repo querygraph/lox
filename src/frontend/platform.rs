@@ -57,8 +57,10 @@ const SIZED: &[&str] = &[
 
 /// Macros of FTLC's headers that a program can use and Apple's headers do
 /// not define. Clang could not read such a program without them.
-const EXTRA: [(&str, &str); 3] = [
+const EXTRA: [(&str, &str); 5] = [
     ("fcntl.h", "O_DIRECT"),
+    ("fcntl.h", "POSIX_FADV_DONTNEED"),
+    ("fcntl.h", "POSIX_FADV_WILLNEED"),
     ("sys/mman.h", "MADV_HUGEPAGE"),
     ("sys/mman.h", "MAP_FIXED_NOREPLACE"),
 ];

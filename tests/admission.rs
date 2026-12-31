@@ -1486,15 +1486,45 @@ fn a_counterexample_names_every_input() {
 #[ignore = "requires FTLC"]
 fn system_calls_that_apple_declares_otherwise() {
     const KEEP: &str = "unsigned f(unsigned x) { return x; }";
-    for other in [
-        "int g(void *p) { unsigned char in[1]; return mincore(p, 1, in); }",
-        "#ifndef MAP_FIXED_NOREPLACE\n#define MAP_FIXED_NOREPLACE 0x100000\n#endif\nint g() { return MAP_FIXED_NOREPLACE; }",
-        "int g(void *p, unsigned long n) { return madvise(p, n, MADV_HUGEPAGE); }",
+    for (header, other) in [
+        (
+            "sys/mman.h",
+            "int g(void *p) { unsigned char in[1]; return mincore(p, 1, in); }",
+        ),
+        (
+            "sys/mman.h",
+            "#ifndef MAP_FIXED_NOREPLACE\n#define MAP_FIXED_NOREPLACE 0x100000\n#endif\nint g() { return MAP_FIXED_NOREPLACE; }",
+        ),
+        (
+            "sys/mman.h",
+            "int g(void *p, unsigned long n) { return madvise(p, n, MADV_HUGEPAGE); }",
+        ),
+        (
+            "fcntl.h",
+            "int g(int d) { return posix_fadvise(d, (off_t)0, (off_t)1, POSIX_FADV_DONTNEED); }",
+        ),
+        (
+            "fcntl.h",
+            "int g(int d) { return posix_fadvise(d, (off_t)0, (off_t)1, POSIX_FADV_WILLNEED); }",
+        ),
     ] {
-        let source = format!("#include <sys/mman.h>\n{other}\n{KEEP}");
+        let source = format!("#include <{header}>\n{other}\n{KEEP}");
         assert_eq!(refusal(&source), None, "{source}");
     }
     // The call itself has no model.
-    let call = "#include <sys/mman.h>\nint f(int x) { unsigned char in[1]; return mincore(nullptr, 1, in) + x; }";
-    assert!(refusal(call).is_some());
+    refused(&[
+        (
+            "call without a definition",
+            "#include <sys/mman.h>\nint f(int x) { return mincore(nullptr, 1, (unsigned char *)nullptr) + x; }",
+        ),
+        (
+            "call without a definition",
+            "#include <fcntl.h>\nint f(int x) { return posix_fadvise(x, 0, 1, 4); }",
+        ),
+        // Apple's off_t is long long. No model may choose by that type.
+        (
+            "type off_t comes from a system header",
+            "#include <fcntl.h>\nconstexpr unsigned choose(long) { return 3u; }\nconstexpr unsigned choose(long long) { return 4u; }\nunsigned f(unsigned x) { return choose(off_t{}) + x; }",
+        ),
+    ]);
 }
