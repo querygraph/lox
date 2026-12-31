@@ -1259,6 +1259,11 @@ fn volatile_writable_and_library_objects() {
             "volatile access",
             "struct S { unsigned a; };\nunsigned f(const volatile S &p) { return 1u; }",
         ),
+        // Nothing reads the object, so only the check of the parameter sees it.
+        (
+            "volatile access",
+            "struct S { unsigned a; };\nunsigned f(volatile S p) { return 1u; }",
+        ),
         (
             "volatile local",
             "unsigned f(unsigned x) { volatile unsigned y = x; return y; }",

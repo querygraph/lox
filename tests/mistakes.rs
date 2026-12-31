@@ -106,6 +106,14 @@ const TESTS: &[(&str, &[&str])] = &[
             "parameters_and_locals", "--skip", "contracts_", "--skip", "postconditions",
         ],
     ),
+    // A method reads its own members without a parameter.
+    (
+        "members of this",
+        &[
+            "--test", "features", "--", "--include-ignored", "--test-threads=2",
+            "unsupported_member_access",
+        ],
+    ),
     ("random", &["--bin", "lox", "random_", "--", "--ignored"]),
     (
         "examples",

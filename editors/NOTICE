@@ -25,6 +25,10 @@ https://github.com/querygraph/rats, under Apache License 2.0.
 The local build includes FTLC 0.4.24 from rysana-os/ftlc and the unmodified
 portable AnTT image from Vox. They remain under their respective terms.
 FTLC https://github.com/rysana-os/ftlc/releases/tag/0.4.24
+FTLC is copyright 2026 Rysana, Inc., under the MIT License. Parts of its runtime
+come from LLVM libc and from Arm Optimized Routines, copyright 2017-2026 Arm
+Limited, under Apache License 2.0 with LLVM Exceptions. The editor package has
+both texts, tool/FTLC-LICENSE.txt and tool/docs/apache-2.0.txt.
 AnTT https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56
 Image sources and notices https://github.com/querygraph/vox/releases
 The bundled Docker layer includes the component copyright files.
