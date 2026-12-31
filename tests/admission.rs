@@ -441,7 +441,8 @@ fn switches_enumerations_and_compiler_functions() {
             "unsigned f(unsigned x) { switch (x) { case 0: while (x < 9) { ++x; case 1: ++x; } } return x; }",
         ),
         (
-            "initializer or declaration in a control statement",
+            // Clang 23 reports the initializer of a switch in another place than 17 and 19.
+            "initializer",
             "unsigned f(unsigned x) { switch (unsigned y = x + 1u; y) { case 1: return 1u; } return x; }",
         ),
         (
@@ -531,7 +532,7 @@ fn a_crash_of_the_parser_leaves_an_error_and_no_report() {
     let deep = "~".repeat(40_000);
     let source = format!("//@ returns x\nunsigned f(unsigned x) {{ return {deep}x; }}\n");
     fs::write(dir.path().join("case.cpp"), source).unwrap();
-    let assess = |reason: &str| {
+    let assess = |reasons: &[&str]| {
         let run = lox(
             dir.path(),
             &["assess", "case.cpp", "--json", "--out", "out"],
@@ -540,17 +541,16 @@ fn a_crash_of_the_parser_leaves_an_error_and_no_report() {
         assert_eq!(run.status.code(), Some(2), "{text}");
         let report: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(report["status"], "inconclusive");
-        assert!(
-            report["error"].as_str().unwrap().contains(reason),
-            "{report}"
-        );
+        let error = report["error"].as_str().unwrap();
+        assert!(reasons.iter().any(|r| error.contains(r)), "{report}");
     };
-    assess("stopped early");
+    // Apple's libclang catches its own crash, LLVM's ends the process.
+    assess(&["stopped early", "`libclang` crashed"]);
     let old = dir.path().join("out/report.json");
     assert!(!old.exists());
     let answer = json!({"status":"proved"}).to_string();
     fs::write(&old, &answer).unwrap();
-    assess("output already exists");
+    assess(&["output already exists"]);
     assert_eq!(fs::read_to_string(&old).unwrap(), answer);
 }
 

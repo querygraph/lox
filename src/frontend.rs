@@ -206,7 +206,16 @@ pub fn flags() -> Result<Vec<String>> {
     ];
     if cfg!(target_os = "macos") {
         let sdk = String::from_utf8(output(Command::new("xcrun").arg("--show-sdk-path"))?)?;
-        flags.extend(["-isysroot".to_string(), sdk.trim().to_string()]);
+        let sdk = sdk.trim();
+        // An update of Apple's tools can leave a few old headers beside Clang,
+        // which prefers them to those of the SDK.
+        flags.extend([
+            "-isysroot".to_string(),
+            sdk.to_string(),
+            "-nostdinc++".into(),
+            "-isystem".into(),
+            format!("{sdk}/usr/include/c++/v1"),
+        ]);
     }
     Ok(flags)
 }

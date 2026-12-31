@@ -350,7 +350,10 @@ fn flags() -> &'static [String] {
         let mut flags = vec!["-std=c++23".to_owned(), "-resource-dir".into()];
         flags.push(ask(&clangxx(), "-print-resource-dir"));
         if cfg!(target_os = "macos") {
-            flags.extend(["-isysroot".into(), ask("xcrun", "--show-sdk-path")]);
+            let sdk = ask("xcrun", "--show-sdk-path");
+            let headers = format!("{sdk}/usr/include/c++/v1");
+            flags.extend(["-isysroot".into(), sdk, "-nostdinc++".into()]);
+            flags.extend(["-isystem".into(), headers]);
         }
         flags
     })
@@ -513,6 +516,8 @@ pub fn attempt(
             args.extend(["-fdata-sections", "-mllvm", "-asan-globals=0"].map(String::from));
         }
         if traps && cfg!(target_os = "macos") {
+            // Apple's Clang does not look for the SDK itself.
+            args.extend_from_slice(flags());
             // The model has FTLC's types, so Clang needs them here too.
             let header = concat!(env!("CARGO_MANIFEST_DIR"), "/src/frontend/apple.h");
             args.extend(["-include".into(), header.into()]);
