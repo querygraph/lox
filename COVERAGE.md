@@ -23,8 +23,8 @@ number:
   contracts, and the pinned profile proves 43 helpers.
 - It comes from one program, and Lox was built against that program.
 
-The run is from 29 December, 20:04, on the tree just before 0.1.1
-(`~/work/lox/coverage/base.json`). It has not been repeated on `a792472`.
+The count was made on 30 December on `9f019cc`. A run from 29 December, on the
+tree just before 0.1.1, gave the same class and first reason for every function.
 
 ## Why 1,244 functions are refused
 
